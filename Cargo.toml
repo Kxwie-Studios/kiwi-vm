@@ -1,0 +1,22 @@
+[package]
+name = "kiwi-vm"
+version = "1.0.0"
+edition = "2021"
+authors = ["Lukas Seidl <lukas.seidl1304@icloud.com>"]
+license = "MIT"
+description = "Indirect-threaded polymorphic bytecode virtual machine with build-time ISA mutation, MBA primitives, and cryptographic poison diffusion"
+repository = "https://github.com/Kxwie-Studios/kiwi-vm"
+keywords = ["vm", "obfuscation", "mba", "security", "bytecode"]
+categories = ["cryptography", "development-tools"]
+
+[dependencies]
+blake3 = "1.5"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+zeroize = { version = "1.8", features = ["derive"] }
+
+[build-dependencies]
+blake3 = "1.5"
+
+[dev-dependencies]
+serde_json = "1.0"
