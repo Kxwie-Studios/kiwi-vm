@@ -31,6 +31,69 @@ fn short_custom_program_executes_cleanly_and_poisons_on_assertion_failure() {
 }
 
 #[test]
+fn full_isa_custom_program_roundtrips_through_masked_operands() {
+    use IrOp::*;
+    let prog = compile(
+        &[
+            LoadInput { dst: 0, slot: 0 },
+            LoadInput { dst: 1, slot: 1 },
+            MbaAdd { dst: 2, lhs: 0, rhs: 1 },
+            MbaSub { dst: 3, lhs: 2, rhs: 1 },
+            CmpEq { dst: 4, lhs: 3, rhs: 0 },
+            AssertNonZero { reg: 4, poison_tag: 0x1111_2222_3333_4445 },
+            Select { dst: 5, cond: 4, a: 2, b: 1 },
+            Push { src: 5 },
+            Pop { dst: 6 },
+            Rotl { dst: 7, src: 6, bits: 13 },
+            MixSbox { dst: 8, src: 7 },
+            MbaXor { dst: 9, lhs: 8, rhs: 0 },
+            FoldTrace { reg: 9 },
+            VerifySelf,
+            FinalizeProof,
+            Halt,
+        ],
+        0xBEEF_9988,
+    );
+
+    let mut vm = KiwiVm::new();
+    let p1 = vm.execute(&prog, &[100, 250]).unwrap();
+    let p2 = vm.execute(&prog, &[100, 251]).unwrap();
+    assert!(p1.is_clean());
+    assert!(p2.is_clean());
+    assert_ne!(p1.key, p2.key);
+}
+
+#[test]
+fn precompiled_shuffled_policies_catch_every_individual_violation() {
+    let (pa, pb) = precompiled_entitlement_policy_pair();
+    let clean = [
+        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x1337,
+        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+    ];
+    let mut vm = KiwiVm::new();
+    let ok = vm.execute_dual(&pa, &pb, &clean).unwrap();
+    assert!(ok.is_clean());
+
+    let mut bad_tier = clean;
+    bad_tier[0] = 0;
+    let mut bad_dbg = clean;
+    bad_dbg[2] = 1;
+    let mut bad_text = clean;
+    bad_text[3] ^= 1;
+    let mut bad_exp = clean;
+    bad_exp[7] = clean[8] + 1;
+    let mut bad_rdata = clean;
+    bad_rdata[11] ^= 1;
+
+    for bad_in in [bad_tier, bad_dbg, bad_text, bad_exp, bad_rdata] {
+        let p = vm.execute_dual(&pa, &pb, &bad_in).unwrap();
+        assert!(!p.is_clean());
+        assert_ne!(p.poison_diffusion_key(), [0u8; 32]);
+        assert_ne!(p.key, ok.key);
+    }
+}
+
+#[test]
 fn compiled_program_json_roundtrip_preserves_execution() {
     let orig = build_entitlement_policy(0x9876_5432_10FE_DCBA);
     let json = serde_json::to_string(&orig).unwrap();
@@ -58,21 +121,33 @@ fn replay_truncation_and_missing_finalize_are_rejected() {
 
     let mut wrong_build = build_entitlement_policy(0x1111);
     wrong_build.build_id ^= 1;
-    assert!(matches!(vm.execute(&wrong_build, &inputs), Err(VmError::BuildMismatch)));
+    assert!(matches!(
+        vm.execute(&wrong_build, &inputs),
+        Err(VmError::BuildMismatch)
+    ));
 
     let mut truncated = build_entitlement_policy(0x2222);
     truncated.ciphertext.truncate(10);
-    assert!(matches!(vm.execute(&truncated, &inputs), Err(VmError::InvalidMac)));
+    assert!(matches!(
+        vm.execute(&truncated, &inputs),
+        Err(VmError::InvalidMac)
+    ));
 
     let no_finalize = compile(&[IrOp::LoadImm { dst: 0, imm: 1 }, IrOp::Halt], 0x3333);
-    assert!(matches!(vm.execute(&no_finalize, &inputs), Err(VmError::MissingProof)));
+    assert!(matches!(
+        vm.execute(&no_finalize, &inputs),
+        Err(VmError::MissingProof)
+    ));
 }
 
 #[test]
 fn stack_underflow_and_overflow_return_stack_fault() {
     let mut vm = KiwiVm::new();
     let underflow = compile(&[IrOp::Pop { dst: 0 }, IrOp::FinalizeProof, IrOp::Halt], 0x4444);
-    assert!(matches!(vm.execute(&underflow, &[]), Err(VmError::StackFault)));
+    assert!(matches!(
+        vm.execute(&underflow, &[]),
+        Err(VmError::StackFault)
+    ));
 
     let mut ops = vec![IrOp::LoadImm { dst: 0, imm: 7 }];
     for _ in 0..33 {
@@ -81,7 +156,10 @@ fn stack_underflow_and_overflow_return_stack_fault() {
     ops.push(IrOp::FinalizeProof);
     ops.push(IrOp::Halt);
     let overflow = compile(&ops, 0x5555);
-    assert!(matches!(vm.execute(&overflow, &[]), Err(VmError::StackFault)));
+    assert!(matches!(
+        vm.execute(&overflow, &[]),
+        Err(VmError::StackFault)
+    ));
 }
 
 #[test]
@@ -111,7 +189,9 @@ fn challenge_commitment_diverges_on_poison_or_binding_mismatch() {
 fn mba_primitives_match_native_ops_across_pseudo_random_space() {
     let mut s = 0x1234_5678_9ABC_DEF1u64;
     let mut next = || {
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         s
     };
 

@@ -1,17 +1,18 @@
 # kiwi-vm
 
-Indirect-threaded polymorphic bytecode virtual machine in Rust with build-time ISA mutation, non-linear Mixed Boolean-Arithmetic (MBA) primitives, and branchless cryptographic poison diffusion.
+Indirect-threaded polymorphic bytecode virtual machine in Rust with private build-secret codegen, polymorphic Mixed Boolean-Arithmetic (MBA) primitives, and branchless cryptographic poison diffusion.
 
 `kiwi-vm` compiles policy and attestation routines into authenticated, CFB-encrypted bytecode streams that execute against an encrypted virtual register file. Instead of returning a patchable boolean (`if !valid { exit(); }`), any violated invariant mixes non-zero poison into the execution trace so downstream derived keys silently diverge.
 
 ## Design
 
-- **Build-time polymorphic ISA (`build.rs`)**: Every build derives a fresh seed (`KIWI_VM_BUILD_SEED` for reproducible builds, or runtime entropy when unset) and shuffles the 256-entry opcode space, register permutation table, 256-byte S-box, keystream IV, MBA masks, modular-inverse polynomial pair (`A * A^-1 ≡ 1 mod 2^64`), and two independently mutated precompiled policy images.
-- **Masked indirect-threaded dispatch (`src/lib.rs`)**: Active opcodes (26 handlers including dual cloned `_b` variants for arithmetic, comparison, and assertions) live in a 256-entry pointer-masked table; the remaining 230 slots jump to a silent poison trap.
-- **Encrypted virtual registers & stack**: Logical register values are XOR-masked with rotating per-register keys on every write, and the virtual stack is masked and zeroized on drop.
-- **Non-linear MBA & opaque predicates (`src/mba.rs`)**: Combines linear MBA identities with invertible 64-bit affine encodings and degree-2 number-theoretic zero invariants (`x*(x+1) & 1 == 0` and quadratic residue impossibility `x^2 ≠ 7*y^2 - 1 (mod 8)`).
-- **Self-check & exact step integrity (`VerifySelf`, `FinalizeProof`)**: Folds the encrypted bytecode stream (plus x86_64 handler prologue bytes against `INT3` / `FF 25` / far `E9` hooks) into the BLAKE3 trace sponge and checks the executed non-NOP op count against the compiler-embedded total.
-- **Silent poison diffusion (`ExecutionProof::poison_diffusion_key`)**: Returns `[0u8; 32]` on a clean run and 256 bits of BLAKE3 entropy bound to the execution trace whenever any assertion or self-check fails.
+- **Private build-secret codegen (`build.rs`)**: Every build derives a BLAKE3-backed RNG from `KIWI_VM_BUILD_SECRET` (plus optional `KIWI_VM_BUILD_SEED` or OS entropy) and generates build-unique code for the keystream mixer (odd multipliers, Weyl constant, shift triple, feedback rotation, and 1 of 4 mixing topologies), opcode permutation, register permutation, 256-byte S-box, operand nibble mask, dispatch registration order, and domain tags.
+- **Heterogeneous 3-share constant reconstruction**: Build constants are reconstructed through randomly selected 3-share volatile XOR/rotate/modular-inverse formulas rather than uniform `ENC ^ PAD` pairs.
+- **Polymorphic MBA & non-linear zero invariants (`src/mba.rs`)**: `build.rs` chooses among distinct algebraic MBA identities, dual modular-inverse affine pairs (`A * A^-1 ≡ 1 mod 2^64`), and degree-2 number-theoretic zero invariants (`x*(x+1)&1`, quadratic residue mod 8, consecutive triple mod 3, odd squares mod 8).
+- **Shuffled precompiled dual policies**: Policy A and Policy B check the 5 entitlement/integrity invariants in independently shuffled orders with build-unique random poison tags and interleaved opaque guards.
+- **Masked indirect-threaded dispatch (`src/lib.rs`)**: 26 active handlers (including cloned `_b` variants) are registered in shuffled order into a 256-entry pointer-masked table; the remaining 230 slots jump to a silent poison trap.
+- **Self-check & exact step integrity (`VerifySelf`, `FinalizeProof`)**: Folds encrypted bytecode and x86_64 handler prologue bytes into the BLAKE3 trace sponge and verifies the exact executed non-NOP op count.
+- **Silent poison diffusion (`ExecutionProof::poison_diffusion_key`)**: Returns `[0u8; 32]` on a clean run and 256 bits of BLAKE3 entropy bound to the trace whenever any check fails.
 
 ## Usage
 
@@ -19,7 +20,7 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.0.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.1.0" }
 ```
 
 ### Compiling and executing a custom policy
@@ -68,18 +69,20 @@ assert!(proof.is_clean());
 assert_eq!(commitment.len(), 64);
 ```
 
-## Deterministic Builds
+## Production Build Secret & Deterministic Builds
 
-Set `KIWI_VM_BUILD_SEED` to a 64-bit hex string to reproduce the exact opcode layout, masks, and precompiled policies across machines:
+Set a private, high-entropy `KIWI_VM_BUILD_SECRET` in CI/release builds (never commit it to source control) so static signatures, keystream constants, MBA identities, and precompiled policy layouts cannot be derived from the public repository:
 
 ```powershell
-$env:KIWI_VM_BUILD_SEED = "0123456789abcdef"
-cargo test --all-targets
+$env:KIWI_VM_BUILD_SECRET = "<private-256-bit-hex-secret>"
+cargo build --release
 ```
+
+Optionally pair with `KIWI_VM_BUILD_SEED` (64-bit hex) for reproducible builds under that secret.
 
 ## Build & Test
 
-Requires Rust stable (`1.80+`). No platform-specific dependencies.
+Requires Rust stable (`1.80+`). Cross-platform with zero OS-specific dependencies.
 
 ```powershell
 cargo clippy --all-targets -- -D warnings

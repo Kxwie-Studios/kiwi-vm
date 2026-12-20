@@ -1,10 +1,10 @@
 [package]
 name = "kiwi-vm"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["Lukas Seidl <lukas.seidl1304@icloud.com>"]
 license = "MIT"
-description = "Indirect-threaded polymorphic bytecode virtual machine with build-time ISA mutation, MBA primitives, and cryptographic poison diffusion"
+description = "Indirect-threaded polymorphic bytecode virtual machine with private build-secret codegen, polymorphic MBA, and cryptographic poison diffusion"
 repository = "https://github.com/Kxwie-Studios/kiwi-vm"
 keywords = ["vm", "obfuscation", "mba", "security", "bytecode"]
 categories = ["cryptography", "development-tools"]

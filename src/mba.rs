@@ -1,38 +1,10 @@
 use crate::generated::{
-    vm_mba_mask_a, vm_mba_mask_b, vm_mba_mask_c, vm_poly_a, vm_poly_a_inv, vm_poly_c,
+    vm_gen_mba_add, vm_gen_mba_xor, vm_gen_nonlinear_zero, vm_mba_mask_c,
 };
-
-#[inline(always)]
-fn nonlinear_zero(x: u64, y: u64) -> u64 {
-    let p1 = x.wrapping_mul(x.wrapping_add(1)) & 1;
-    let p2 = y.wrapping_mul(y.wrapping_add(1)) & 1;
-    let qr_lhs = x.wrapping_mul(x) & 7;
-    let qr_rhs = y.wrapping_mul(y).wrapping_mul(7).wrapping_sub(1) & 7;
-    let qr_eq = ct_eq_raw(qr_lhs, qr_rhs);
-    core::hint::black_box(p1 | p2 | qr_eq)
-}
-
-#[inline(always)]
-fn ct_eq_raw(a: u64, b: u64) -> u64 {
-    let diff = a ^ b;
-    let nz = (diff | diff.wrapping_neg()) >> 63;
-    nz ^ 1
-}
 
 #[inline(never)]
 pub fn mba_add(x: u64, y: u64) -> u64 {
-    let m = vm_mba_mask_a();
-    let pa = vm_poly_a();
-    let pa_inv = vm_poly_a_inv();
-    let pc = vm_poly_c();
-
-    let t1 = (x ^ y).wrapping_add((x & y).wrapping_shl(1));
-    let blended = (t1 ^ m)
-        .wrapping_add((t1 & m).wrapping_shl(1))
-        .wrapping_sub(m);
-    let encoded = blended.wrapping_mul(pa).wrapping_add(pc);
-    let decoded = encoded.wrapping_sub(pc).wrapping_mul(pa_inv);
-    decoded ^ nonlinear_zero(x, y)
+    vm_gen_mba_add(x, y)
 }
 
 #[inline(never)]
@@ -44,20 +16,13 @@ pub fn mba_sub(x: u64, y: u64) -> u64 {
 
 #[inline(never)]
 pub fn mba_xor(x: u64, y: u64) -> u64 {
-    let k = vm_mba_mask_b();
-    let pa = vm_poly_a();
-    let pa_inv = vm_poly_a_inv();
-    let a = (x | y).wrapping_sub(x & y);
-    let b = (a | k).wrapping_sub(a & k);
-    let c = (b | k).wrapping_sub(b & k);
-    let enc = c.wrapping_mul(pa);
-    enc.wrapping_mul(pa_inv) ^ nonlinear_zero(y, x)
+    vm_gen_mba_xor(x, y)
 }
 
 #[inline(never)]
 pub fn mba_opaque_true(x: u64) -> u64 {
     let c = vm_mba_mask_c();
-    let nz = nonlinear_zero(x, c);
+    let nz = vm_gen_nonlinear_zero(x, c);
     let identity_zero = mba_xor(mba_add(x, c), mba_add(c, x));
     ct_eq(nz | identity_zero, 0)
 }

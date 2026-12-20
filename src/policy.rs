@@ -1,7 +1,8 @@
 use crate::compiler::{compile, CompiledProgram, IrOp};
 use crate::generated::{
-    precompiled_policy_b_nonce, precompiled_policy_nonce, PRECOMPILED_POLICY_B_CIPHERTEXT,
-    PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT, PRECOMPILED_POLICY_MAC, VM_BUILD_ID,
+    precompiled_policy_b_nonce, precompiled_policy_nonce, vm_trace_salt,
+    PRECOMPILED_POLICY_B_CIPHERTEXT, PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT,
+    PRECOMPILED_POLICY_MAC, VM_BUILD_ID,
 };
 
 pub fn precompiled_entitlement_policy() -> CompiledProgram {
@@ -42,6 +43,14 @@ pub const SLOT_EXPECTED_RDATA_HI: u8 = 13;
 
 pub fn build_entitlement_policy(stream_nonce: u64) -> CompiledProgram {
     use IrOp::*;
+    let tag_base = vm_trace_salt() ^ stream_nonce;
+    let derive_tag = |idx: u64| -> u64 {
+        let mut h = blake3::Hasher::new();
+        h.update(&tag_base.to_le_bytes());
+        h.update(&idx.to_le_bytes());
+        u64::from_le_bytes(h.finalize().as_bytes()[0..8].try_into().unwrap()) | 1
+    };
+
     let program = [
         VerifySelf,
         LoadInput { dst: 0, slot: SLOT_TIER_CODE },
@@ -57,16 +66,16 @@ pub fn build_entitlement_policy(stream_nonce: u64) -> CompiledProgram {
         Push { src: 9 },
         OpaqueGuard { reg: 3 },
         CmpGe { dst: 10, lhs: 0, rhs: 1 },
-        AssertNonZero { reg: 10, poison_tag: 0xA101_55AA_9011_0001 },
-        AssertZero { reg: 2, poison_tag: 0xB202_CC33_4422_0002 },
+        AssertNonZero { reg: 10, poison_tag: derive_tag(1) },
+        AssertZero { reg: 2, poison_tag: derive_tag(2) },
         CmpEq { dst: 11, lhs: 3, rhs: 5 },
         CmpEq { dst: 12, lhs: 4, rhs: 6 },
         MbaAdd { dst: 13, lhs: 11, rhs: 12 },
         LoadImm { dst: 14, imm: 2 },
         CmpEq { dst: 15, lhs: 13, rhs: 14 },
-        AssertNonZero { reg: 15, poison_tag: 0xC303_77EE_1199_0003 },
+        AssertNonZero { reg: 15, poison_tag: derive_tag(3) },
         CmpGe { dst: 11, lhs: 8, rhs: 7 },
-        AssertNonZero { reg: 11, poison_tag: 0xD404_88FF_2288_0004 },
+        AssertNonZero { reg: 11, poison_tag: derive_tag(4) },
         LoadInput { dst: 5, slot: SLOT_RDATA_HASH_LO },
         LoadInput { dst: 6, slot: SLOT_RDATA_HASH_HI },
         LoadInput { dst: 10, slot: SLOT_EXPECTED_RDATA_LO },
@@ -75,7 +84,7 @@ pub fn build_entitlement_policy(stream_nonce: u64) -> CompiledProgram {
         CmpEq { dst: 13, lhs: 6, rhs: 11 },
         MbaAdd { dst: 15, lhs: 12, rhs: 13 },
         CmpEq { dst: 15, lhs: 15, rhs: 14 },
-        AssertNonZero { reg: 15, poison_tag: 0xE505_99AA_3377_0005 },
+        AssertNonZero { reg: 15, poison_tag: derive_tag(5) },
         FoldTrace { reg: 5 },
         FoldTrace { reg: 6 },
         Pop { dst: 14 },

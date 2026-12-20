@@ -114,8 +114,8 @@ impl<'a> VmCtx<'a> {
     fn set_reg(&mut self, logical: u8, val: u64) {
         let i = Self::r_idx(logical);
         let next_k = self.reg_keys[i]
-            .rotate_left(7)
-            .wrapping_add(0x9E37_79B9_7F4A_7C15 ^ (self.pc as u64));
+            .rotate_left(VM_REG_STEP_ROT)
+            .wrapping_add(vm_reg_step_weyl() ^ (self.pc as u64));
         self.reg_keys[i] = next_k;
         self.regs_enc[i] = core::hint::black_box(val ^ next_k);
     }
@@ -127,6 +127,13 @@ impl<'a> VmCtx<'a> {
         self.prev_cipher = c;
         self.pc += 1;
         Ok(c ^ ks)
+    }
+
+    #[inline(always)]
+    fn read_reg(&mut self) -> Result<u8, VmError> {
+        let pos = self.pc as u8;
+        let raw = self.read_byte()?;
+        Ok((raw ^ (pos.wrapping_mul(VM_REG_OP_MASK_SALT) & 0x0F)) & 0x0F)
     }
 
     #[inline(always)]
@@ -142,7 +149,7 @@ impl<'a> VmCtx<'a> {
 type HandlerFn = fn(&mut VmCtx<'_>) -> Result<(), VmError>;
 
 fn h_trap_poison(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let tag = 0xDEAD_0000_0000_0000u64 ^ (ctx.pc as u64).wrapping_mul(0x9E37_79B9);
+    let tag = vm_trace_salt() ^ (ctx.pc as u64).wrapping_mul(vm_reg_step_weyl()) | 1;
     ctx.poison = mba_xor(ctx.poison, tag);
     ctx.trace.update(&tag.to_le_bytes());
     ctx.halted = true;
@@ -156,15 +163,15 @@ fn h_nop_noise(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_load_imm(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let dst = ctx.read_byte()?;
+    let dst = ctx.read_reg()?;
     let masked = ctx.read_u64()?;
-    let val = masked ^ vm_imm_xor_mask() ^ ctx.stream_nonce.rotate_left(7);
+    let val = masked ^ vm_imm_xor_mask() ^ ctx.stream_nonce.rotate_left(VM_IMM_ROT);
     ctx.set_reg(dst, val);
     Ok(())
 }
 
 fn h_load_input(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let dst = ctx.read_byte()?;
+    let dst = ctx.read_reg()?;
     let slot = ctx.read_byte()? as usize;
     let val = ctx.inputs.get(slot).copied().unwrap_or(0);
     ctx.set_reg(dst, val);
@@ -172,9 +179,9 @@ fn h_load_input(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_mba_add(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let out = mba_add(ctx.get_reg(l), ctx.get_reg(r));
     ctx.set_reg(d, out);
     Ok(())
@@ -182,9 +189,9 @@ fn h_mba_add(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_mba_add_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let a = core::hint::black_box(ctx.get_reg(l));
     let b = core::hint::black_box(ctx.get_reg(r));
     let out = (a | b).wrapping_add(a & b);
@@ -193,18 +200,18 @@ fn h_mba_add_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_mba_sub(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let out = mba_sub(ctx.get_reg(l), ctx.get_reg(r));
     ctx.set_reg(d, out);
     Ok(())
 }
 
 fn h_mba_xor(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let out = mba_xor(ctx.get_reg(l), ctx.get_reg(r));
     ctx.set_reg(d, out);
     Ok(())
@@ -212,9 +219,9 @@ fn h_mba_xor(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_mba_xor_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let a = core::hint::black_box(ctx.get_reg(l));
     let b = core::hint::black_box(ctx.get_reg(r));
     let out = (a | b).wrapping_sub(a & b);
@@ -223,8 +230,8 @@ fn h_mba_xor_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_rotl(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let s = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let s = ctx.read_reg()?;
     let bits = (ctx.read_byte()? & 63) as u32;
     let out = ctx.get_reg(s).rotate_left(bits);
     ctx.set_reg(d, out);
@@ -232,9 +239,9 @@ fn h_rotl(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_cmpeq(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let out = ct_eq(ctx.get_reg(l), ctx.get_reg(r));
     ctx.set_reg(d, out);
     Ok(())
@@ -242,9 +249,9 @@ fn h_cmpeq(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_cmpeq_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let diff = mba_xor(ctx.get_reg(l), ctx.get_reg(r));
     let nonzero = ((diff | diff.wrapping_neg()) >> 63) & 1;
     ctx.set_reg(d, core::hint::black_box(nonzero ^ 1));
@@ -252,9 +259,9 @@ fn h_cmpeq_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_cmpge(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let out = ct_ge(ctx.get_reg(l), ctx.get_reg(r));
     ctx.set_reg(d, out);
     Ok(())
@@ -262,9 +269,9 @@ fn h_cmpge(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_cmpge_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let l = ctx.read_byte()?;
-    let r = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let l = ctx.read_reg()?;
+    let r = ctx.read_reg()?;
     let a = core::hint::black_box(ctx.get_reg(l));
     let b = core::hint::black_box(ctx.get_reg(r));
     let (_, borrow) = a.overflowing_sub(b);
@@ -273,14 +280,14 @@ fn h_cmpge_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_fold_trace(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let v = ctx.get_reg(r);
     ctx.trace.update(&v.to_le_bytes());
     Ok(())
 }
 
 fn h_assert_zero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
     let failed = ct_eq(ctx.get_reg(r), 0) ^ 1;
     let delta = ct_select(failed, tag, 0);
@@ -291,7 +298,7 @@ fn h_assert_zero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_assert_zero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
     let v = core::hint::black_box(ctx.get_reg(r));
     let nz = ((v | v.wrapping_neg()) >> 63) & 1;
@@ -303,7 +310,7 @@ fn h_assert_zero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_assert_nonzero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
     let failed = ct_eq(ctx.get_reg(r), 0);
     let delta = ct_select(failed, tag, 0);
@@ -314,7 +321,7 @@ fn h_assert_nonzero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_assert_nonzero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
     let v = core::hint::black_box(ctx.get_reg(r));
     let is_zero = (((v | v.wrapping_neg()) >> 63) & 1) ^ 1;
@@ -326,18 +333,18 @@ fn h_assert_nonzero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_select(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let c = ctx.read_byte()?;
-    let a = ctx.read_byte()?;
-    let b = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let c = ctx.read_reg()?;
+    let a = ctx.read_reg()?;
+    let b = ctx.read_reg()?;
     let out = ct_select(ctx.get_reg(c), ctx.get_reg(a), ctx.get_reg(b));
     ctx.set_reg(d, out);
     Ok(())
 }
 
 fn h_mix_sbox(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
-    let s = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
+    let s = ctx.read_reg()?;
     let mut bytes = ctx.get_reg(s).to_le_bytes();
     for b in &mut bytes {
         *b = vm_sbox_lookup(*b);
@@ -347,7 +354,7 @@ fn h_mix_sbox(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_push(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let s = ctx.read_byte()?;
+    let s = ctx.read_reg()?;
     if ctx.sp >= ctx.stack_enc.len() {
         return Err(VmError::StackFault);
     }
@@ -358,7 +365,7 @@ fn h_push(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 }
 
 fn h_pop(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let d = ctx.read_byte()?;
+    let d = ctx.read_reg()?;
     if ctx.sp == 0 {
         return Err(VmError::StackFault);
     }
@@ -404,16 +411,16 @@ fn h_verify_self(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
                 bp_detected |= 1;
             }
         }
-        let bp_delta = ct_select(bp_detected, 0xB00B_F00D_DEAD_7701, 0);
+        let bp_delta = ct_select(bp_detected, vm_trace_salt() | 1, 0);
         ctx.poison = mba_xor(ctx.poison, bp_delta);
     }
     Ok(())
 }
 
 fn h_opaque_guard(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    let r = ctx.read_byte()?;
+    let r = ctx.read_reg()?;
     let ok = mba_opaque_true(ctx.get_reg(r));
-    let delta = ct_select(ct_eq(ok, 1), 0, 0xF00D_BAD0_1122_3344);
+    let delta = ct_select(ct_eq(ok, 1), 0, vm_mba_mask_c() | 1);
     ctx.poison = mba_xor(ctx.poison, delta);
     ctx.trace.update(&ok.to_le_bytes());
     Ok(())
@@ -423,7 +430,7 @@ fn h_finalize_proof(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     let expected_ops = ctx.read_u64()? ^ vm_imm_xor_mask();
     ctx.trace.update(&ctx.exec_ops.to_le_bytes());
     let enough_ops = ct_ge(ctx.exec_ops, expected_ops);
-    let skip_delta = ct_select(enough_ops, 0, 0x5119_DEAD_0001_CAFE);
+    let skip_delta = ct_select(enough_ops, 0, vm_reg_step_weyl() | 1);
     ctx.poison = mba_xor(ctx.poison, skip_delta);
     ctx.trace.update(&ctx.poison.to_le_bytes());
     ctx.finalized_key = Some(*ctx.trace.finalize().as_bytes());
@@ -437,7 +444,7 @@ fn h_halt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(always)]
 fn slot_ptr_salt(slot: usize) -> usize {
-    (slot.wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as usize)) ^ VM_PTR_MASK
+    slot.wrapping_mul(VM_SLOT_SALT_MUL) ^ VM_PTR_MASK
 }
 
 #[inline(always)]
@@ -456,9 +463,40 @@ fn generate_runtime_ptr_mask() -> usize {
     #[cfg(target_arch = "x86_64")]
     let tsc = unsafe { core::arch::x86_64::_rdtsc() as usize };
     #[cfg(not(target_arch = "x86_64"))]
-    let tsc = 0x517C_C1B7_2722_0A95u64 as usize;
-    (stack_addr.rotate_left(13) ^ tsc.wrapping_mul(0xBF58_476D_1CE4_E5B9u64 as usize) ^ VM_PTR_MASK)
-        | 1
+    let tsc = vm_reg_step_mul() as usize;
+    (stack_addr.rotate_left(13) ^ tsc.wrapping_mul(VM_SLOT_SALT_MUL) ^ VM_PTR_MASK) | 1
+}
+
+fn handler_entry(index: usize) -> (u8, HandlerFn) {
+    match index {
+        0 => (OP_NOP_NOISE, h_nop_noise),
+        1 => (OP_LOAD_IMM, h_load_imm),
+        2 => (OP_LOAD_INPUT, h_load_input),
+        3 => (OP_MBA_ADD, h_mba_add),
+        4 => (OP_MBA_SUB, h_mba_sub),
+        5 => (OP_MBA_XOR, h_mba_xor),
+        6 => (OP_ROTL, h_rotl),
+        7 => (OP_CMPEQ, h_cmpeq),
+        8 => (OP_CMPGE, h_cmpge),
+        9 => (OP_FOLD_TRACE, h_fold_trace),
+        10 => (OP_ASSERT_ZERO, h_assert_zero),
+        11 => (OP_ASSERT_NONZERO, h_assert_nonzero),
+        12 => (OP_SELECT, h_select),
+        13 => (OP_MIX_SBOX, h_mix_sbox),
+        14 => (OP_PUSH, h_push),
+        15 => (OP_POP, h_pop),
+        16 => (OP_VERIFY_SELF, h_verify_self),
+        17 => (OP_OPAQUE_GUARD, h_opaque_guard),
+        18 => (OP_FINALIZE_PROOF, h_finalize_proof),
+        19 => (OP_HALT, h_halt),
+        20 => (OP_MBA_ADD_B, h_mba_add_alt),
+        21 => (OP_MBA_XOR_B, h_mba_xor_alt),
+        22 => (OP_CMPEQ_B, h_cmpeq_alt),
+        23 => (OP_CMPGE_B, h_cmpge_alt),
+        24 => (OP_ASSERT_ZERO_B, h_assert_zero_alt),
+        25 => (OP_ASSERT_NONZERO_B, h_assert_nonzero_alt),
+        _ => (0, h_trap_poison),
+    }
 }
 
 fn build_masked_dispatch_table(runtime_mask: usize) -> [usize; 256] {
@@ -466,35 +504,8 @@ fn build_masked_dispatch_table(runtime_mask: usize) -> [usize; 256] {
     for (slot, entry) in tbl.iter_mut().enumerate() {
         *entry = mask_handler(h_trap_poison, slot, runtime_mask);
     }
-    let pairs: [(u8, HandlerFn); 26] = [
-        (OP_NOP_NOISE, h_nop_noise),
-        (OP_LOAD_IMM, h_load_imm),
-        (OP_LOAD_INPUT, h_load_input),
-        (OP_MBA_ADD, h_mba_add),
-        (OP_MBA_ADD_B, h_mba_add_alt),
-        (OP_MBA_SUB, h_mba_sub),
-        (OP_MBA_XOR, h_mba_xor),
-        (OP_MBA_XOR_B, h_mba_xor_alt),
-        (OP_ROTL, h_rotl),
-        (OP_CMPEQ, h_cmpeq),
-        (OP_CMPEQ_B, h_cmpeq_alt),
-        (OP_CMPGE, h_cmpge),
-        (OP_CMPGE_B, h_cmpge_alt),
-        (OP_FOLD_TRACE, h_fold_trace),
-        (OP_ASSERT_ZERO, h_assert_zero),
-        (OP_ASSERT_ZERO_B, h_assert_zero_alt),
-        (OP_ASSERT_NONZERO, h_assert_nonzero),
-        (OP_ASSERT_NONZERO_B, h_assert_nonzero_alt),
-        (OP_SELECT, h_select),
-        (OP_MIX_SBOX, h_mix_sbox),
-        (OP_PUSH, h_push),
-        (OP_POP, h_pop),
-        (OP_VERIFY_SELF, h_verify_self),
-        (OP_OPAQUE_GUARD, h_opaque_guard),
-        (OP_FINALIZE_PROOF, h_finalize_proof),
-        (OP_HALT, h_halt),
-    ];
-    for (op, f) in pairs {
+    for &idx in &VM_DISPATCH_INIT_ORDER {
+        let (op, f) = handler_entry(idx);
         let slot = (op ^ VM_DISPATCH_XOR) as usize;
         tbl[slot] = mask_handler(f, slot, runtime_mask);
     }
@@ -526,7 +537,11 @@ impl KiwiVm {
         VM_BUILD_ID
     }
 
-    pub fn execute(&mut self, prog: &CompiledProgram, inputs: &[u64]) -> Result<ExecutionProof, VmError> {
+    pub fn execute(
+        &mut self,
+        prog: &CompiledProgram,
+        inputs: &[u64],
+    ) -> Result<ExecutionProof, VmError> {
         if prog.build_id != VM_BUILD_ID {
             return Err(VmError::BuildMismatch);
         }
@@ -548,15 +563,15 @@ impl KiwiVm {
 
         let mut reg_keys = [0u64; 16];
         let mut regs_enc = [0u64; 16];
+        let step_mul = vm_reg_step_mul();
+        let step_weyl = vm_reg_step_weyl();
         let mut k_seed = vm_reg_file_seed() ^ prog.stream_nonce ^ (self.runtime_ptr_mask as u64);
         for i in 0..16 {
-            k_seed = k_seed
-                .wrapping_mul(0xBF58_476D_1CE4_E5B9)
-                .wrapping_add(0x9E37_79B9_7F4A_7C15);
+            k_seed = k_seed.wrapping_mul(step_mul).wrapping_add(step_weyl);
             reg_keys[i] = k_seed;
             regs_enc[i] = k_seed;
         }
-        let stack_key = k_seed.rotate_left(19) ^ vm_trace_salt();
+        let stack_key = k_seed.rotate_left(VM_IV_ROT) ^ vm_trace_salt();
 
         let mut ctx = VmCtx {
             regs_enc,
@@ -566,7 +581,7 @@ impl KiwiVm {
             sp: 0,
             poison: 0,
             pc: 0,
-            ks_state: vm_keystream_iv() ^ prog.stream_nonce.rotate_left(19),
+            ks_state: vm_keystream_iv() ^ prog.stream_nonce.rotate_left(VM_IV_ROT),
             prev_cipher: (VM_BUILD_ID & 0xFF) as u8,
             stream_nonce: prog.stream_nonce,
             ciphertext: &prog.ciphertext,
