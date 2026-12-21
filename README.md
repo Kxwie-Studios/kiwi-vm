@@ -1,27 +1,15 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./docs/banner-light.svg">
-  <img alt="kiwi-vm v1.1.0 — Polymorphic Bytecode Virtual Machine" src="./docs/banner-dark.svg" width="100%">
-</picture>
+# kiwi-vm
 
-<p>
-  <a href="https://github.com/Kxwie-Studios/kiwi-vm/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Kxwie-Studios/kiwi-vm/ci.yml?branch=main&style=flat-square&label=CI&labelColor=141619&color=4ea87e"></a>
-  <a href="https://github.com/Kxwie-Studios/kiwi-vm/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Kxwie-Studios/kiwi-vm?style=flat-square&label=RELEASE&labelColor=141619&color=d96b43"></a>
-  <img alt="Rust 1.80+" src="https://img.shields.io/badge/RUST-1.80%2B-24272d?style=flat-square&labelColor=141619">
-  <a href="./LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/LICENSE-MIT-24272d?style=flat-square&labelColor=141619"></a>
-</p>
+**Rust bytecode VM & obfuscator** with build-secret polymorphism and silent tamper diffusion.
 
-Indirect-threaded polymorphic bytecode virtual machine in Rust with private build-secret codegen, polymorphic Mixed Boolean-Arithmetic (MBA) primitives, and branchless cryptographic poison diffusion.
+[![CI](https://img.shields.io/github/actions/workflow/status/Kxwie-Studios/kiwi-vm/ci.yml?branch=main&style=flat-square)](https://github.com/Kxwie-Studios/kiwi-vm/actions)
+[![Release](https://img.shields.io/github/v/release/Kxwie-Studios/kiwi-vm?style=flat-square)](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest)
+[![Rust 1.80+](https://img.shields.io/badge/Rust-1.80%2B-informational?style=flat-square)](#build--test)
+[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](./LICENSE)
 
-`kiwi-vm` compiles policy and attestation routines into authenticated, CFB-encrypted bytecode streams that execute against an encrypted virtual register file. Instead of returning a patchable boolean (`if !valid { exit(); }`), any violated invariant mixes non-zero poison into the execution trace so downstream derived keys silently diverge.
+Compiles sensitive policy and attestation logic into encrypted, build-unique bytecode executed on an indirect-threaded VM with polymorphic Mixed Boolean-Arithmetic (MBA). Failed checks never branch to a patchable exit — they silently mix poison into the execution trace so downstream derived keys diverge.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-light.svg">
-  <img alt="kiwi-vm Execution and Poison-Diffusion Architecture" src="./docs/architecture-dark.svg" width="100%">
-</picture>
-
-See [GitHub Releases](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest), [CHANGELOG.md](./CHANGELOG.md), and [SECURITY.md](./SECURITY.md). Pairs natively with [kiwi-shield](https://github.com/Kxwie-Studios/kiwi-shield).
+See [Releases](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest), [CHANGELOG.md](./CHANGELOG.md), and [SECURITY.md](./SECURITY.md). Pairs with [kiwi-shield](https://github.com/Kxwie-Studios/kiwi-shield).
 
 ## Design
 
