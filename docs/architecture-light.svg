@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="172" viewBox="0 0 880 172" fill="none">
+  <rect x="0.5" y="0.5" width="879" height="171" rx="4" fill="#f6f4ef" stroke="#d7d2c6"/>
+  <text x="20" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#78746b" letter-spacing="1">EXECUTION &amp; POISON-DIFFUSION ARCHITECTURE</text>
+  <rect x="20" y="40" width="189" height="112" rx="3" fill="#edeae2" stroke="#d7d2c6"/>
+  <text x="32" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#b84a24">01 BUILD CODEGEN</text>
+  <text x="32" y="82" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#141517">Secret-Seeded ISA</text>
+  <text x="32" y="102" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">KIWI_VM_BUILD_SECRET</text>
+  <text x="32" y="120" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">BLAKE3 opcode + reg map</text>
+  <text x="32" y="138" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">MBA + 3-share constants</text>
+  <path d="M209 96 H231" stroke="#b9b2a2" stroke-width="1.5"/>
+  <polygon points="231,92 237,96 231,100" fill="#b84a24"/>
+  <rect x="237" y="40" width="189" height="112" rx="3" fill="#edeae2" stroke="#d7d2c6"/>
+  <text x="249" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#b84a24">02 STREAM CIPHER</text>
+  <text x="249" y="82" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#141517">Authenticated Bytecode</text>
+  <text x="249" y="102" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">CFB keystream (4 modes)</text>
+  <text x="249" y="120" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">256-byte build S-box</text>
+  <text x="249" y="138" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">masked operand nibbles</text>
+  <path d="M426 96 H448" stroke="#b9b2a2" stroke-width="1.5"/>
+  <polygon points="448,92 454,96 448,100" fill="#b84a24"/>
+  <rect x="454" y="40" width="189" height="112" rx="3" fill="#edeae2" stroke="#d7d2c6"/>
+  <text x="466" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#b84a24">03 DISPATCHER</text>
+  <text x="466" y="82" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#141517">Masked Indirect VM</text>
+  <text x="466" y="102" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">256-slot handler table</text>
+  <text x="466" y="120" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">230 silent trap entries</text>
+  <text x="466" y="138" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">encrypted regfile + MAC</text>
+  <path d="M643 96 H665" stroke="#b9b2a2" stroke-width="1.5"/>
+  <polygon points="665,92 671,96 665,100" fill="#267a54"/>
+  <rect x="671" y="40" width="189" height="112" rx="3" fill="#edeae2" stroke="#267a54"/>
+  <text x="683" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#267a54">04 ATTESTATION</text>
+  <text x="683" y="82" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#141517">Branchless Proof</text>
+  <text x="683" y="102" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">VerifySelf + step count</text>
+  <text x="683" y="120" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">BLAKE3 execution trace</text>
+  <text x="683" y="138" font-family="ui-monospace, monospace" font-size="10.5" fill="#52504a">0x00..00 or 256b poison</text>
+</svg>

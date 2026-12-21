@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="156" viewBox="0 0 880 156" fill="none">
+  <rect x="0.5" y="0.5" width="879" height="155" rx="4" fill="#edeae2" stroke="#d7d2c6"/>
+  <line x1="1" y1="38" x2="879" y2="38" stroke="#d7d2c6"/>
+  <text x="24" y="23" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#b84a24" letter-spacing="1.1">KXWIE STUDIOS // 02</text>
+  <text x="856" y="23" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#78746b">RUST 1.80+ · POLYMORPHIC ISA · CROSS-PLATFORM</text>
+  <text x="24" y="90" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="34" font-weight="700" fill="#141517" letter-spacing="-0.9">kiwi-vm</text>
+  <text x="24" y="120" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14.5" fill="#52504a">Polymorphic indirect-threaded bytecode VM with build-secret codegen, MBA, and poison diffusion.</text>
+  <rect x="748" y="64" width="108" height="32" rx="3" fill="#f6f4ef" stroke="#b84a24"/>
+  <text x="802" y="84" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" fill="#b84a24">v1.1.0</text>
+</svg>
