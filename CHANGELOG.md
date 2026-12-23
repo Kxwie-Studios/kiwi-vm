@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.0
+
+### Added
+- Authenticated `ExecutionProof` sealing (`proof_seal`, `program_digest`, `context_digest`) with `ExecutionContext`, `VmConfig`, `execute_bound`, `execute_dual_bound`, `dual_program_digest`, `poison_diffusion_key_bound`, and `unmask_secret`.
+- Control-flow virtualization (`Label`, `Jmp`, `Jz`, `Jnz`, `Call`, `Ret` with encrypted 16-slot call stack), extended ALU ops (`MbaMul`, `BitAnd`, `BitOr`, `Shr`, `Trap`), and opaque dead-path chaff injection (`compile_with_dead_paths`).
+- Quadratic permutation polynomials mod 2^64 (`mba_poly_encode` / `mba_poly_decode`), 4–6 term basis MBA with optimization barriers, affine+XOR register encoding, and blinded immediates.
+- 128-bit rolling keystream with execution-coupled keyed MAC and periodic in-loop bytecode MAC re-verification.
+- `KIWI_VM_REQUIRE_SECRET=1` CI enforcement, 3-share masked keyed-BLAKE3 domain keys (zero plaintext `"kiwi-vm-*"` literals), and full `zeroize` feature coverage on `blake3` and internal VM contexts.
+
+### Fixed
+- Eliminated XOR poison self-cancellation via a monotone sticky + ARX poison accumulator.
+- Hardened `LoadInput` against fail-open empty slice reads and added non-zero PE digest and valid epoch invariants to precompiled policies.
+- Decoupled `VM_BUILD_ID` from the build seed, upgraded `VerifySelf` to ILT-aware 32-byte handler hashing, and fixed runtime pointer mask stack entropy.
+
 ## v1.1.0
 
 ### Added
