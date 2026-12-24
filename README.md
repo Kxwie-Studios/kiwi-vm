@@ -1,15 +1,23 @@
-# kiwi-vm
-
-**Rust bytecode VM & obfuscator** with build-secret polymorphism and silent tamper diffusion.
-
-[![CI](https://img.shields.io/github/actions/workflow/status/Kxwie-Studios/kiwi-vm/ci.yml?branch=main&style=flat-square)](https://github.com/Kxwie-Studios/kiwi-vm/actions)
-[![Release](https://img.shields.io/github/v/release/Kxwie-Studios/kiwi-vm?style=flat-square)](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest)
-[![Rust 1.80+](https://img.shields.io/badge/Rust-1.80%2B-informational?style=flat-square)](#build--test)
-[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](./LICENSE)
-
-Compiles sensitive policy and attestation logic into encrypted, build-unique bytecode executed on an indirect-threaded VM with polymorphic Mixed Boolean-Arithmetic (MBA). Failed checks never branch to a patchable exit — they silently mix poison into the execution trace so downstream derived keys diverge.
-
-See [Releases](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest), [CHANGELOG.md](./CHANGELOG.md), and [SECURITY.md](./SECURITY.md). Pairs with [kiwi-shield](https://github.com/Kxwie-Studios/kiwi-shield).
+<div align="center">
+  <img src="./logo.svg" width="80" height="80" alt="kiwi-vm logo" />
+  <h1>kiwi-vm</h1>
+  <p><strong>Rust bytecode VM and obfuscator with build-keyed polymorphism</strong></p>
+  <p>
+    <a href="https://github.com/Kxwie-Studios/kiwi-vm/releases/latest"><img src="https://img.shields.io/github/v/release/Kxwie-Studios/kiwi-vm?style=flat-square" alt="Release" /></a>
+    <a href="https://github.com/Kxwie-Studios/kiwi-vm/actions"><img src="https://img.shields.io/github/actions/workflow/status/Kxwie-Studios/kiwi-vm/ci.yml?branch=main&style=flat-square" alt="CI" /></a>
+    <a href="#build--test"><img src="https://img.shields.io/badge/Rust-1.80%2B-informational?style=flat-square" alt="Rust 1.80+" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="License: MIT" /></a>
+  </p>
+  <p>
+    Compiles policy and attestation logic into encrypted, build-unique bytecode executed on an indirect-threaded VM with Mixed Boolean-Arithmetic. Failed checks never branch to a patchable exit; tamper flags mix into an ARX poison accumulator so derived keys silently diverge downstream.
+  </p>
+  <p>
+    <a href="https://github.com/Kxwie-Studios/kiwi-vm/releases/latest">Releases</a> ·
+    <a href="./CHANGELOG.md">Changelog</a> ·
+    <a href="./SECURITY.md">Security</a> ·
+    <a href="https://github.com/Kxwie-Studios/kiwi-shield">kiwi-shield</a>
+  </p>
+</div>
 
 ## Design
 
