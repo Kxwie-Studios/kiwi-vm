@@ -69,6 +69,8 @@ pub struct VmConfig {
     pub max_cycles: Option<u64>,
     pub strict_inputs: bool,
     pub verify_handler_baseline: bool,
+    pub code_bounds: Option<(usize, usize)>,
+    pub mac_recheck_interval: usize,
 }
 
 impl Default for VmConfig {
@@ -78,6 +80,8 @@ impl Default for VmConfig {
             max_cycles: None,
             strict_inputs: false,
             verify_handler_baseline: true,
+            code_bounds: None,
+            mac_recheck_interval: 64,
         }
     }
 }
@@ -149,6 +153,16 @@ pub struct ExecutionProof {
     context_digest: [u8; 32],
 }
 
+impl core::fmt::Debug for ExecutionProof {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ExecutionProof")
+            .field("is_clean", &self.is_clean())
+            .field("seal_valid", &self.verify_seal())
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 impl ExecutionProof {
     #[inline(never)]
     fn new_sealed(
@@ -183,6 +197,7 @@ impl ExecutionProof {
         ct_bytes32_diff(&expected, &self.proof_seal)
     }
 
+    #[inline(never)]
     pub fn verify_seal(&self) -> bool {
         ct_eq(self.seal_diff(), 0) == 1
     }
@@ -195,6 +210,7 @@ impl ExecutionProof {
         self.context_digest
     }
 
+    #[inline(never)]
     pub fn is_clean(&self) -> bool {
         let seal_bad = self.seal_diff();
         let any_bad = core::hint::black_box(self.invariant_poison_accumulator | seal_bad);
@@ -283,6 +299,70 @@ impl ExecutionProof {
         out
     }
 
+    #[inline(never)]
+    pub fn derive_release_key(
+        &self,
+        domain: &[u8],
+        expected_program_digest: &[u8; 32],
+        expected_ctx: &ExecutionContext<'_>,
+    ) -> Zeroizing<[u8; 32]> {
+        let diff = self.diffusion_internal(Some(expected_program_digest), Some(expected_ctx));
+        let exp_ctx = expected_ctx.digest();
+        let rel_key = vm_release_key();
+        let mut h = blake3::Hasher::new_keyed(&rel_key);
+        h.update(&(domain.len() as u64).to_le_bytes());
+        h.update(domain);
+        h.update(&self.key);
+        h.update(&self.proof_seal);
+        h.update(&self.program_digest);
+        h.update(&self.context_digest);
+        h.update(expected_program_digest);
+        h.update(&exp_ctx);
+        h.update(&*diff);
+        let out = Zeroizing::new(*h.finalize().as_bytes());
+        scrub_hasher(&mut h);
+        out
+    }
+
+    #[inline(never)]
+    pub fn seal_secret_to_proof(
+        &self,
+        plaintext_secret: &[u8; 32],
+        domain: &[u8],
+        expected_program_digest: &[u8; 32],
+        expected_ctx: &ExecutionContext<'_>,
+    ) -> [u8; 32] {
+        let k = self.derive_release_key(domain, expected_program_digest, expected_ctx);
+        let mut out = [0u8; 32];
+        for lane in 0..4 {
+            let off = lane * 8;
+            let p_word = u64::from_le_bytes(plaintext_secret[off..off + 8].try_into().unwrap());
+            let k_word = u64::from_le_bytes(k[off..off + 8].try_into().unwrap());
+            out[off..off + 8].copy_from_slice(&mba_xor(p_word, k_word).to_le_bytes());
+        }
+        out
+    }
+
+    #[inline(never)]
+    pub fn unseal_secret_with_proof(
+        &self,
+        sealed_secret: &[u8; 32],
+        domain: &[u8],
+        expected_program_digest: &[u8; 32],
+        expected_ctx: &ExecutionContext<'_>,
+    ) -> Zeroizing<[u8; 32]> {
+        let k = self.derive_release_key(domain, expected_program_digest, expected_ctx);
+        let mut out = Zeroizing::new([0u8; 32]);
+        for lane in 0..4 {
+            let off = lane * 8;
+            let s_word = u64::from_le_bytes(sealed_secret[off..off + 8].try_into().unwrap());
+            let k_word = u64::from_le_bytes(k[off..off + 8].try_into().unwrap());
+            out[off..off + 8].copy_from_slice(&mba_xor(s_word, k_word).to_le_bytes());
+        }
+        out
+    }
+
+    #[inline(never)]
     pub fn challenge_commitment(&self, challenge_nonce: u64, binding_id: &str) -> String {
         let commit_key = vm_commit_key();
         let diff = Zeroizing::new(self.poison_diffusion_key());
@@ -293,6 +373,32 @@ impl ExecutionProof {
         h.update(binding_id.as_bytes());
         h.update(&self.program_digest);
         h.update(&self.context_digest);
+        h.update(&*diff);
+        let hex = h.finalize().to_hex().to_string();
+        scrub_hasher(&mut h);
+        hex
+    }
+
+    #[inline(never)]
+    pub fn challenge_commitment_bound(
+        &self,
+        challenge_nonce: u64,
+        binding_id: &str,
+        expected_program_digest: &[u8; 32],
+        expected_ctx: &ExecutionContext<'_>,
+    ) -> String {
+        let commit_key = vm_commit_key();
+        let diff = self.diffusion_internal(Some(expected_program_digest), Some(expected_ctx));
+        let exp_ctx = expected_ctx.digest();
+        let mut h = blake3::Hasher::new_keyed(&commit_key);
+        h.update(&self.key);
+        h.update(&challenge_nonce.to_le_bytes());
+        h.update(&(binding_id.len() as u64).to_le_bytes());
+        h.update(binding_id.as_bytes());
+        h.update(&self.program_digest);
+        h.update(&self.context_digest);
+        h.update(expected_program_digest);
+        h.update(&exp_ctx);
         h.update(&*diff);
         let hex = h.finalize().to_hex().to_string();
         scrub_hasher(&mut h);
@@ -336,6 +442,7 @@ struct VmCtx<'a> {
     prog_mac: [u8; 32],
     ctx_tweak: [u8; 32],
     handler_baseline: [u8; 32],
+    code_bounds: Option<(usize, usize)>,
     strict_inputs: bool,
     verify_handler_baseline: bool,
     max_cycles: Option<u64>,
@@ -462,7 +569,7 @@ impl<'a> VmCtx<'a> {
     #[inline(always)]
     fn check_cycle_budget(&mut self) {
         if let Some(budget) = self.max_cycles {
-            let elapsed = read_cycle_counter().wrapping_sub(self.start_cycles);
+            let elapsed = read_cycle_counter().saturating_sub(self.start_cycles);
             let exceeded = ct_ge(elapsed, budget);
             let tag = (vm_mba_mask_b() ^ (self.pc as u64).wrapping_mul(vm_reg_step_mul())) | 1;
             self.record_poison(exceeded, tag);
@@ -538,17 +645,19 @@ impl<'a> VmCtx<'a> {
 }
 
 #[inline(always)]
-fn read_cycle_counter() -> u64 {
+pub(crate) fn read_cycle_counter() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
-        unsafe { core::arch::x86_64::_rdtsc() }
+        unsafe {
+            core::arch::x86_64::_mm_lfence();
+            core::arch::x86_64::_rdtsc()
+        }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = EPOCH.get_or_init(std::time::Instant::now);
+        start.elapsed().as_nanos() as u64
     }
 }
 
@@ -788,7 +897,11 @@ fn h_fold_trace(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 fn h_assert_zero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let r = ctx.read_reg()?;
-    let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
+    let tag_pc = ctx.pc as u64;
+    let tag = ctx.read_u64()?
+        ^ vm_imm_xor_mask()
+        ^ ctx.stream_nonce.rotate_left(VM_IMM_ROT)
+        ^ tag_pc.wrapping_mul(vm_reg_step_mul());
     let failed = ct_eq(ctx.get_reg(r), 0) ^ 1;
     ctx.record_poison(failed, tag);
     Ok(())
@@ -798,7 +911,11 @@ fn h_assert_zero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 fn h_assert_zero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let r = ctx.read_reg()?;
-    let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
+    let tag_pc = ctx.pc as u64;
+    let tag = ctx.read_u64()?
+        ^ vm_imm_xor_mask()
+        ^ ctx.stream_nonce.rotate_left(VM_IMM_ROT)
+        ^ tag_pc.wrapping_mul(vm_reg_step_mul());
     let v = core::hint::black_box(ctx.get_reg(r));
     let nz = ((v | v.wrapping_neg()) >> 63) & 1;
     ctx.record_poison(nz, tag);
@@ -809,7 +926,11 @@ fn h_assert_zero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 fn h_assert_nonzero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let r = ctx.read_reg()?;
-    let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
+    let tag_pc = ctx.pc as u64;
+    let tag = ctx.read_u64()?
+        ^ vm_imm_xor_mask()
+        ^ ctx.stream_nonce.rotate_left(VM_IMM_ROT)
+        ^ tag_pc.wrapping_mul(vm_reg_step_mul());
     let failed = ct_eq(ctx.get_reg(r), 0);
     ctx.record_poison(failed, tag);
     Ok(())
@@ -819,7 +940,11 @@ fn h_assert_nonzero(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 fn h_assert_nonzero_alt(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let r = ctx.read_reg()?;
-    let tag = ctx.read_u64()? ^ vm_imm_xor_mask();
+    let tag_pc = ctx.pc as u64;
+    let tag = ctx.read_u64()?
+        ^ vm_imm_xor_mask()
+        ^ ctx.stream_nonce.rotate_left(VM_IMM_ROT)
+        ^ tag_pc.wrapping_mul(vm_reg_step_mul());
     let v = core::hint::black_box(ctx.get_reg(r));
     let is_zero = (((v | v.wrapping_neg()) >> 63) & 1) ^ 1;
     ctx.record_poison(is_zero, tag);
@@ -1023,7 +1148,7 @@ fn h_ret(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     Ok(())
 }
 
-fn monitored_code_targets() -> [usize; 44] {
+fn monitored_code_targets() -> [usize; 53] {
     [
         h_verify_self as *const () as usize,
         h_assert_zero as *const () as usize,
@@ -1060,23 +1185,39 @@ fn monitored_code_targets() -> [usize; 44] {
         h_call as *const () as usize,
         h_ret as *const () as usize,
         h_finalize_proof as *const () as usize,
+        h_halt as *const () as usize,
         h_trap_poison as *const () as usize,
         KiwiVm::execute as *const () as usize,
         KiwiVm::execute_bound as *const () as usize,
+        KiwiVm::execute_internal as *const () as usize,
+        KiwiVm::execute_dual_internal as *const () as usize,
         mba_add as *const () as usize,
         mba_sub as *const () as usize,
         mba_xor as *const () as usize,
         ct_eq as *const () as usize,
         ct_ge as *const () as usize,
         ct_select as *const () as usize,
+        vm_gen_mba_add as *const () as usize,
+        vm_gen_mba_add_alt as *const () as usize,
+        vm_gen_mba_sub as *const () as usize,
+        vm_gen_mba_xor as *const () as usize,
+        vm_gen_mba_xor_alt as *const () as usize,
+        vm_gen_nonlinear_zero as *const () as usize,
     ]
 }
 
-fn monitored_proof_targets() -> [usize; 3] {
+fn monitored_proof_targets() -> [usize; 10] {
     [
+        ExecutionProof::is_clean as *const () as usize,
+        ExecutionProof::verify_seal as *const () as usize,
+        ExecutionProof::seal_diff as *const () as usize,
+        ExecutionProof::diffusion_internal as *const () as usize,
         ExecutionProof::poison_diffusion_key as *const () as usize,
         ExecutionProof::poison_diffusion_key_bound as *const () as usize,
         ExecutionProof::unmask_secret as *const () as usize,
+        ExecutionProof::derive_release_key as *const () as usize,
+        ExecutionProof::challenge_commitment as *const () as usize,
+        ExecutionProof::challenge_commitment_bound as *const () as usize,
     ]
 }
 
@@ -1117,7 +1258,6 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
     let mut has_66 = false;
     let mut has_rex_w = false;
 
-    // Legacy prefixes
     while i < b.len() {
         match b[i] {
             0x66 => {
@@ -1130,7 +1270,40 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
             _ => break,
         }
     }
-    // Optional REX prefix
+
+    if i < b.len() {
+        match b[i] {
+            0xC5 => {
+                let opcode_idx = i + 2;
+                let _op = *b.get(opcode_idx)?;
+                let mlen = x86_64_modrm_len(&b[opcode_idx + 1..])?;
+                let total = opcode_idx + 1 + mlen;
+                return (total <= b.len()).then_some(total);
+            }
+            0xC4 => {
+                let p1 = *b.get(i + 1)?;
+                let map = p1 & 0x1F;
+                let opcode_idx = i + 3;
+                let _op = *b.get(opcode_idx)?;
+                let mlen = x86_64_modrm_len(&b[opcode_idx + 1..])?;
+                let imm = usize::from(map == 3);
+                let total = opcode_idx + 1 + mlen + imm;
+                return (total <= b.len()).then_some(total);
+            }
+            0x62 => {
+                let p1 = *b.get(i + 1)?;
+                let map = p1 & 0x03;
+                let opcode_idx = i + 4;
+                let _op = *b.get(opcode_idx)?;
+                let mlen = x86_64_modrm_len(&b[opcode_idx + 1..])?;
+                let imm = usize::from(map == 3);
+                let total = opcode_idx + 1 + mlen + imm;
+                return (total <= b.len()).then_some(total);
+            }
+            _ => {}
+        }
+    }
+
     if i < b.len() && (0x40..=0x4F).contains(&b[i]) {
         has_rex_w = (b[i] & 0x08) != 0;
         i += 1;
@@ -1142,6 +1315,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
     let body = match op {
         0x50..=0x5F | 0x90 | 0x99 | 0xC3 | 0xC9 | 0xCC => 0,
         0x6A | 0x70..=0x7F | 0xB0..=0xB7 | 0xCD | 0xEB => 1,
+        0xC2 => 2,
         0x68 | 0xE8 | 0xE9 => {
             if has_66 {
                 2
@@ -1169,6 +1343,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
         | 0x63
         | 0x84..=0x8B
         | 0x8D
+        | 0x8F
         | 0xD0..=0xD3
         | 0xFE
         | 0xFF => x86_64_modrm_len(&b[i..])?,
@@ -1195,8 +1370,18 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
             let op2 = *b.get(i)?;
             i += 1;
             match op2 {
-                0x0B | 0x31 => 0,
+                0x0B | 0x31 | 0xC8..=0xCF => 0,
                 0x80..=0x8F => 4,
+                0x38 => {
+                    let _op3 = *b.get(i)?;
+                    i += 1;
+                    x86_64_modrm_len(&b[i..])?
+                }
+                0x3A => {
+                    let _op3 = *b.get(i)?;
+                    i += 1;
+                    x86_64_modrm_len(&b[i..])? + 1
+                }
                 0x10..=0x17
                 | 0x1E
                 | 0x1F
@@ -1211,6 +1396,8 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
                 | 0xAF
                 | 0xB6
                 | 0xB7
+                | 0xBC
+                | 0xBD
                 | 0xBE
                 | 0xBF
                 | 0xEF => x86_64_modrm_len(&b[i..])?,
@@ -1229,80 +1416,138 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
     }
 }
 
-fn inspect_code_target(addr: usize, hasher: &mut blake3::Hasher) -> u64 {
+#[cfg(target_arch = "x86_64")]
+fn is_x64_abs_trampoline(w: &[u8], pos: usize) -> bool {
+    if pos + 11 < w.len() && w[pos] == 0x48 {
+        if w[pos + 1] == 0xB8 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE0 || w[pos + 11] == 0xD0) {
+            return true;
+        }
+        if w[pos + 1] == 0xB9 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE1 || w[pos + 11] == 0xD1) {
+            return true;
+        }
+    }
+    if pos + 12 < w.len() && w[pos] == 0x49 && w[pos + 10] == 0x41 && w[pos + 11] == 0xFF {
+        if w[pos + 1] == 0xBA && (w[pos + 12] == 0xE2 || w[pos + 12] == 0xD2) {
+            return true;
+        }
+        if w[pos + 1] == 0xBB && (w[pos + 12] == 0xE3 || w[pos + 12] == 0xD3) {
+            return true;
+        }
+    }
+    false
+}
+
+fn inspect_code_target(
+    addr: usize,
+    code_bounds: Option<(usize, usize)>,
+    hasher: &mut blake3::Hasher,
+) -> u64 {
+    if let Some((lo, hi)) = code_bounds {
+        if addr < lo || addr >= hi {
+            return 1;
+        }
+    }
+
     #[cfg(target_arch = "x86_64")]
     {
         let mut bp_detected = 0u64;
+        let head_len = match code_bounds {
+            Some((_, hi)) => (hi - addr).min(5),
+            None => 5,
+        };
+        if head_len < 5 {
+            return 1;
+        }
         let ptr = addr as *const u8;
         let head = unsafe { core::slice::from_raw_parts(ptr, 5) };
         let mut target = addr;
         if head[0] == 0xE9 {
             hasher.update(head);
             let rel = i32::from_le_bytes([head[1], head[2], head[3], head[4]]) as isize;
-            if rel.unsigned_abs() > 32 * 1024 * 1024 {
+            let resolved = ((addr as isize).wrapping_add(5).wrapping_add(rel)) as usize;
+            if let Some((lo, hi)) = code_bounds {
+                if resolved < lo || resolved >= hi {
+                    return 1;
+                }
+            } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
                 return 1;
             }
-            target = ((addr as isize).wrapping_add(5).wrapping_add(rel)) as usize;
+            target = resolved;
         } else {
             hasher.update(&[0u8; 5]);
         }
 
-        let w = unsafe { core::slice::from_raw_parts(target as *const u8, 32) };
+        let win_len = match code_bounds {
+            Some((_, hi)) => (hi.saturating_sub(target)).min(32),
+            None => 32,
+        };
+        if win_len < 2 {
+            return 1;
+        }
+        let w = unsafe { core::slice::from_raw_parts(target as *const u8, win_len) };
         hasher.update(w);
 
-        // Immediate entry-point checks (offset 0).
         if w[0] == 0xCC || w[0] == 0xC3 || (w[0] == 0xFF && w[1] == 0x25) {
             bp_detected |= 1;
         }
-        if w[0] == 0xE9 {
+        if w[0] == 0xE9 && win_len >= 5 {
             let rel = i32::from_le_bytes([w[1], w[2], w[3], w[4]]) as isize;
-            if rel.unsigned_abs() > 32 * 1024 * 1024 {
+            let dst = ((target as isize).wrapping_add(5).wrapping_add(rel)) as usize;
+            if let Some((lo, hi)) = code_bounds {
+                if dst < lo || dst >= hi {
+                    bp_detected |= 1;
+                }
+            } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
                 bp_detected |= 1;
             }
         }
 
-        // Walk instruction boundaries across the 32-byte prologue window, stopping at `ret` (0xC3)
-        // so inter-function 0xCC alignment sleds after short functions never false-positive.
         let mut pos = 0usize;
-        while pos < 32 {
+        while pos < win_len {
             let b0 = w[pos];
             if b0 == 0xCC {
                 bp_detected |= 1;
             }
-            if pos + 1 < 32 && b0 == 0xCD && w[pos + 1] == 0x03 {
+            if pos + 1 < win_len && b0 == 0xCD && w[pos + 1] == 0x03 {
                 bp_detected |= 1;
             }
-            if pos + 1 < 32 && b0 == 0x0F && w[pos + 1] == 0x0B {
+            if pos + 1 < win_len && b0 == 0x0F && w[pos + 1] == 0x0B {
                 bp_detected |= 1;
             }
-            if pos + 1 < 32 && b0 == 0xFF && w[pos + 1] == 0x25 {
+            if pos + 1 < win_len && b0 == 0xFF && w[pos + 1] == 0x25 {
                 bp_detected |= 1;
             }
-            if pos + 11 < 32
-                && b0 == 0x48
-                && w[pos + 1] == 0xB8
-                && w[pos + 10] == 0xFF
-                && (w[pos + 11] == 0xE0 || w[pos + 11] == 0xD0)
-            {
+            if is_x64_abs_trampoline(w, pos) {
                 bp_detected |= 1;
             }
-            if pos + 5 < 32 && b0 == 0x68 && w[pos + 5] == 0xC3 {
+            if pos + 5 < win_len && b0 == 0x68 && w[pos + 5] == 0xC3 {
                 bp_detected |= 1;
             }
-            if b0 == 0xC3 {
+            if b0 == 0xC3 || b0 == 0xC2 || b0 == 0xEB {
+                break;
+            }
+            if b0 == 0xE9 {
+                if pos + 4 < win_len {
+                    let rel = i32::from_le_bytes([w[pos + 1], w[pos + 2], w[pos + 3], w[pos + 4]])
+                        as isize;
+                    let dst = ((target.wrapping_add(pos) as isize)
+                        .wrapping_add(5)
+                        .wrapping_add(rel)) as usize;
+                    if let Some((lo, hi)) = code_bounds {
+                        if dst < lo || dst >= hi {
+                            bp_detected |= 1;
+                        }
+                    } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
+                        bp_detected |= 1;
+                    }
+                }
                 break;
             }
             match x86_64_insn_len(&w[pos..]) {
-                Some(n) if n > 0 && pos + n <= 32 => pos += n,
+                Some(n) if n > 0 && pos + n <= win_len => pos += n,
                 _ => {
-                    // Fallback scan of remaining bytes for unmistakable multi-byte hook trampolines.
-                    for j in pos..32 {
-                        if j + 11 < 32
-                            && w[j] == 0x48
-                            && w[j + 1] == 0xB8
-                            && w[j + 10] == 0xFF
-                            && (w[j + 11] == 0xE0 || w[j + 11] == 0xD0)
-                        {
+                    for j in pos..win_len {
+                        if is_x64_abs_trampoline(w, j) {
                             bp_detected |= 1;
                         }
                     }
@@ -1316,16 +1561,21 @@ fn inspect_code_target(addr: usize, hasher: &mut blake3::Hasher) -> u64 {
     #[cfg(target_arch = "aarch64")]
     {
         let mut bp_detected = 0u64;
+        let win_len = match code_bounds {
+            Some((_, hi)) => (hi.saturating_sub(addr)).min(32),
+            None => 32,
+        };
+        if win_len < 4 {
+            return 1;
+        }
         let ptr = addr as *const u8;
-        let w = unsafe { core::slice::from_raw_parts(ptr, 32) };
+        let w = unsafe { core::slice::from_raw_parts(ptr, win_len) };
         hasher.update(w);
         for chunk in w.chunks_exact(4) {
             let insn = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            // BRK #imm16: 0xD420_0000 mask 0xFFE0_001F
             if (insn & 0xFFE0_001F) == 0xD420_0000 {
                 bp_detected |= 1;
             }
-            // RET (0xD65F_03C0) stops prologue scan
             if insn == 0xD65F_03C0 {
                 break;
             }
@@ -1335,22 +1585,26 @@ fn inspect_code_target(addr: usize, hasher: &mut blake3::Hasher) -> u64 {
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
+        let win_len = match code_bounds {
+            Some((_, hi)) => (hi.saturating_sub(addr)).min(32),
+            None => 32,
+        };
         let ptr = addr as *const u8;
-        let w = unsafe { core::slice::from_raw_parts(ptr, 32) };
+        let w = unsafe { core::slice::from_raw_parts(ptr, win_len) };
         hasher.update(w);
         0
     }
 }
 
-fn compute_handler_baseline_and_scan() -> ([u8; 32], u64) {
+fn compute_handler_baseline_and_scan(code_bounds: Option<(usize, usize)>) -> ([u8; 32], u64) {
     let bkey = vm_baseline_key();
     let mut h = blake3::Hasher::new_keyed(&bkey);
     let mut bp_detected = 0u64;
     for addr in monitored_code_targets() {
-        bp_detected |= inspect_code_target(addr, &mut h);
+        bp_detected |= inspect_code_target(addr, code_bounds, &mut h);
     }
     for addr in monitored_proof_targets() {
-        bp_detected |= inspect_code_target(addr, &mut h);
+        bp_detected |= inspect_code_target(addr, code_bounds, &mut h);
     }
     let digest = *h.finalize().as_bytes();
     scrub_hasher(&mut h);
@@ -1363,15 +1617,14 @@ fn h_verify_self(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     let self_hash = blake3::hash(ctx.ciphertext);
     ctx.trace.update(self_hash.as_bytes());
 
-    let (live_baseline, bp_detected) = compute_handler_baseline_and_scan();
-    ctx.trace.update(&live_baseline);
-
-    let baseline_bad = if ctx.verify_handler_baseline {
-        ct_bytes32_diff(&live_baseline, &ctx.handler_baseline)
+    let detected = if ctx.verify_handler_baseline {
+        let (live_baseline, bp_detected) = compute_handler_baseline_and_scan(ctx.code_bounds);
+        ctx.trace.update(&live_baseline);
+        let baseline_bad = ct_bytes32_diff(&live_baseline, &ctx.handler_baseline);
+        core::hint::black_box(bp_detected | baseline_bad)
     } else {
         0
     };
-    let detected = core::hint::black_box(bp_detected | baseline_bad);
     let verify_tag = (vm_trace_salt()
         ^ (ctx.pc as u64).rotate_left(19)
         ^ ctx.exec_ops.wrapping_mul(vm_reg_step_mul()))
@@ -1400,7 +1653,11 @@ fn h_finalize_proof(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let mode_pos = ctx.pc as u8;
     let mode = ctx.read_byte()? ^ mode_pos.wrapping_mul(vm_reg_op_mask_salt());
-    let expected_ops = ctx.read_u64()? ^ vm_imm_xor_mask();
+    let exp_pc = ctx.pc as u64;
+    let expected_ops = ctx.read_u64()?
+        ^ vm_imm_xor_mask()
+        ^ ctx.stream_nonce.rotate_right(VM_IMM_ROT)
+        ^ exp_pc.wrapping_mul(vm_reg_step_weyl());
     ctx.trace.update(&ctx.exec_ops.to_le_bytes());
 
     // Straight-line programs enforce exact exec_ops == expected_ops;
@@ -1534,6 +1791,7 @@ pub struct KiwiVm {
     runtime_ptr_mask: usize,
     config: VmConfig,
     handler_baseline: [u8; 32],
+    initial_bp_detected: u64,
 }
 
 impl Drop for KiwiVm {
@@ -1541,6 +1799,7 @@ impl Drop for KiwiVm {
         self.dispatch_masked.zeroize();
         self.runtime_ptr_mask.zeroize();
         self.handler_baseline.zeroize();
+        self.initial_bp_detected.zeroize();
     }
 }
 
@@ -1551,12 +1810,17 @@ impl KiwiVm {
 
     pub fn with_config(config: VmConfig) -> Self {
         let runtime_ptr_mask = generate_runtime_ptr_mask();
-        let (handler_baseline, _) = compute_handler_baseline_and_scan();
+        let (handler_baseline, initial_bp_detected) = if config.verify_handler_baseline {
+            compute_handler_baseline_and_scan(config.code_bounds)
+        } else {
+            ([0u8; 32], 0)
+        };
         Self {
             dispatch_masked: build_masked_dispatch_table(runtime_ptr_mask),
             runtime_ptr_mask,
             config,
             handler_baseline,
+            initial_bp_detected,
         }
     }
 
@@ -1584,6 +1848,7 @@ impl KiwiVm {
         self.execute_internal(prog, inputs, ctx, true)
     }
 
+    #[inline(never)]
     fn execute_internal(
         &mut self,
         prog: &CompiledProgram,
@@ -1721,6 +1986,7 @@ impl KiwiVm {
             prog_mac: prog.mac,
             ctx_tweak,
             handler_baseline: self.handler_baseline,
+            code_bounds: self.config.code_bounds,
             strict_inputs,
             verify_handler_baseline: self.config.verify_handler_baseline,
             max_cycles: self.config.max_cycles,
@@ -1734,15 +2000,17 @@ impl KiwiVm {
             clean_halt: false,
         };
 
-        // Record MAC failure into poison state before exiting so patching the
-        // branch leaves both keystream and proof irreversibly poisoned.
         ctx.record_poison(mac_diff as u64, mac_xor_lo ^ mac_xor_hi ^ vm_trace_salt());
+        let init_bp_tag = (vm_trace_salt() ^ (self.runtime_ptr_mask as u64).rotate_left(13)) | 1;
+        ctx.record_poison(self.initial_bp_detected, init_bp_tag);
         if core::hint::black_box(mac_diff) != 0 {
             return Err(VmError::InvalidMac);
         }
 
         let mut steps = 0usize;
         let max_steps = self.config.max_steps;
+        let mac_recheck_interval = self.config.mac_recheck_interval;
+        let mut next_mac_recheck = mac_recheck_interval;
         let dxor = vm_dispatch_xor();
 
         while !ctx.halted && ctx.pc < ctx.ciphertext.len() {
@@ -1752,6 +2020,14 @@ impl KiwiVm {
             }
             if (steps & 7) == 0 {
                 ctx.check_cycle_budget();
+            }
+            if mac_recheck_interval > 0 && steps >= next_mac_recheck {
+                next_mac_recheck = steps.saturating_add(mac_recheck_interval);
+                let live_mac = compute_program_mac(VM_BUILD_ID, ctx.stream_nonce, ctx.ciphertext);
+                let live_diff = ct_bytes32_diff(&live_mac, &ctx.prog_mac);
+                let live_tag =
+                    (vm_trace_salt() ^ (steps as u64).wrapping_mul(vm_reg_step_weyl())) | 1;
+                ctx.record_poison(live_diff, live_tag);
             }
             let op_pc = ctx.pc as u64;
             let op = ctx.read_byte()?;
@@ -1814,6 +2090,7 @@ impl KiwiVm {
         self.execute_dual_internal(prog_a, prog_b, inputs, ctx, true)
     }
 
+    #[inline(never)]
     fn execute_dual_internal(
         &mut self,
         prog_a: &CompiledProgram,

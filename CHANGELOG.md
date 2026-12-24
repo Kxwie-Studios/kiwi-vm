@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.3.0
+
+### Added
+- Full 256-bit v2 entitlement policies (`entitlement_policy_v2_ir`, `build_entitlement_policy_v2`, `precompiled_entitlement_policy_v2`, `precompiled_entitlement_policy_v2_pair`, `pack_entitlement_v2_inputs`) covering `.text`, `.rdata`, and `pe_structural_blake3` with non-zero invariants on all three digests.
+- True cryptographic proof-bound key release (`ExecutionProof::derive_release_key`, `seal_secret_to_proof`, `unseal_secret_with_proof`, `challenge_commitment_bound`) and redacted `Debug` formatting on `ExecutionProof`.
+- Fallible IR compiler (`try_compile`, `try_compile_with_dead_paths`, `CompileError`) with register, shift, and label validation, plus `compile_with_random_nonce` / `try_compile_with_random_nonce`.
+- `VmConfig::code_bounds` (verified module bounds for near-`E9` inline-hook rejection) and `VmConfig::mac_recheck_interval` (periodic in-loop ciphertext MAC re-verification).
+
+### Fixed
+- Latched initial breakpoint/hook scan results from `KiwiVm::with_config` into execution poison state and honored `verify_handler_baseline: false` for XOM environments.
+- Hardened x86_64 prologue inspection (`inspect_code_target`) to stop cleanly on `ret imm16` (`0xC2`), `jmp rel8` (`0xEB`), and in-bounds `jmp rel32` (`0xE9`), added VEX/EVEX/`0F 38`/`0F 3A`/`bswap`/`bsf`/`bsr` decoding, detected `r10`/`r11`/`rcx` hook trampolines, and expanded monitored targets to cover proof verification and generated MBA routines.
+- Replaced trivial CFV `expected_ops = 1` floor with a compile-time CFG shortest-path step lower bound and blinded `AssertZero`/`AssertNonZero`/`FinalizeProof` immediates with PC- and nonce-coupled masks.
+- Serialized x86_64 `_rdtsc()` with `_mm_lfence()` + `saturating_sub` and switched non-x86_64 cycle timing to monotonic `Instant`.
+
 ## v1.2.0
 
 ### Added

@@ -1,7 +1,27 @@
 use crate::generated::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::hash::{BuildHasher, Hasher};
+use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CompileError {
+    #[error("program is empty")]
+    EmptyProgram,
+    #[error("invalid virtual register r{reg} at op {op_index} (must be < 16)")]
+    InvalidRegister { op_index: usize, reg: u8 },
+    #[error("invalid shift amount {bits} at op {op_index} (must be < 64)")]
+    InvalidShift { op_index: usize, bits: u8 },
+    #[error("duplicate VM label {label}")]
+    DuplicateLabel { label: u32 },
+    #[error("undefined VM label {label}")]
+    UndefinedLabel { label: u32 },
+    #[error("trailing VM label {label} has no following instruction")]
+    LabelAtEndOfProgram { label: u32 },
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum IrOp {
@@ -107,7 +127,241 @@ impl CompileRng {
     }
 }
 
+fn generate_stream_nonce() -> u64 {
+    let mut stack_probe = 0u64;
+    let stack_addr = core::hint::black_box(&mut stack_probe as *mut u64) as usize as u64;
+    let mut h1 = RandomState::new().build_hasher();
+    let mut h2 = RandomState::new().build_hasher();
+    h1.write_u64(stack_addr);
+    h1.write_u64(VM_BUILD_ID);
+    h2.write_u64(crate::read_cycle_counter());
+    h2.write_u32(std::process::id());
+    (h1.finish() ^ h2.finish().rotate_left(29) ^ vm_compile_rng_salt()) | 1
+}
+
+fn validate_ops(ops: &[IrOp]) -> Result<BTreeMap<u32, usize>, CompileError> {
+    if ops.is_empty() {
+        return Err(CompileError::EmptyProgram);
+    }
+
+    let check_reg = |op_index: usize, reg: u8| -> Result<(), CompileError> {
+        if reg < 16 {
+            Ok(())
+        } else {
+            Err(CompileError::InvalidRegister { op_index, reg })
+        }
+    };
+
+    let mut label_to_ir_idx: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut referenced: Vec<u32> = Vec::new();
+
+    for (idx, &op) in ops.iter().enumerate() {
+        match op {
+            IrOp::NopNoise(_) | IrOp::VerifySelf | IrOp::FinalizeProof | IrOp::Halt | IrOp::Ret | IrOp::Trap => {}
+            IrOp::LoadImm { dst, .. }
+            | IrOp::LoadInput { dst, .. }
+            | IrOp::Pop { dst } => check_reg(idx, dst)?,
+            IrOp::FoldTrace { reg }
+            | IrOp::AssertZero { reg, .. }
+            | IrOp::AssertNonZero { reg, .. }
+            | IrOp::OpaqueGuard { reg } => check_reg(idx, reg)?,
+            IrOp::Push { src } => check_reg(idx, src)?,
+            IrOp::MixSbox { dst, src } => {
+                check_reg(idx, dst)?;
+                check_reg(idx, src)?;
+            }
+            IrOp::Rotl { dst, src, bits } | IrOp::Shr { dst, src, bits } => {
+                check_reg(idx, dst)?;
+                check_reg(idx, src)?;
+                if bits >= 64 {
+                    return Err(CompileError::InvalidShift { op_index: idx, bits });
+                }
+            }
+            IrOp::MbaAdd { dst, lhs, rhs }
+            | IrOp::MbaSub { dst, lhs, rhs }
+            | IrOp::MbaXor { dst, lhs, rhs }
+            | IrOp::MbaMul { dst, lhs, rhs }
+            | IrOp::BitAnd { dst, lhs, rhs }
+            | IrOp::BitOr { dst, lhs, rhs }
+            | IrOp::CmpEq { dst, lhs, rhs }
+            | IrOp::CmpGe { dst, lhs, rhs } => {
+                check_reg(idx, dst)?;
+                check_reg(idx, lhs)?;
+                check_reg(idx, rhs)?;
+            }
+            IrOp::Select { dst, cond, a, b } => {
+                check_reg(idx, dst)?;
+                check_reg(idx, cond)?;
+                check_reg(idx, a)?;
+                check_reg(idx, b)?;
+            }
+            IrOp::Label(label) => {
+                if label_to_ir_idx.insert(label, idx).is_some() {
+                    return Err(CompileError::DuplicateLabel { label });
+                }
+                if idx + 1 >= ops.len() {
+                    return Err(CompileError::LabelAtEndOfProgram { label });
+                }
+            }
+            IrOp::Jmp { label } | IrOp::Call { label } => {
+                referenced.push(label);
+            }
+            IrOp::Jz { cond, label } | IrOp::Jnz { cond, label } => {
+                check_reg(idx, cond)?;
+                referenced.push(label);
+            }
+        }
+    }
+
+    for label in referenced {
+        if !label_to_ir_idx.contains_key(&label) {
+            return Err(CompileError::UndefinedLabel { label });
+        }
+    }
+
+    Ok(label_to_ir_idx)
+}
+
+fn compute_subroutine_min_cost(
+    start: usize,
+    ops: &[IrOp],
+    label_to_ir_idx: &BTreeMap<u32, usize>,
+    node_cost: &[u64],
+) -> Option<u64> {
+    let n = ops.len();
+    let mut dist = vec![u64::MAX; n];
+    let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+    dist[start] = node_cost[start];
+    heap.push(Reverse((node_cost[start], start)));
+
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if d > dist[u] {
+            continue;
+        }
+        if matches!(ops[u], IrOp::Ret) {
+            return Some(d);
+        }
+        let relax = |v: usize, extra: u64, dist: &mut [u64], heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
+            let nd = d.saturating_add(extra).saturating_add(node_cost[v]);
+            if nd < dist[v] {
+                dist[v] = nd;
+                heap.push(Reverse((nd, v)));
+            }
+        };
+        match ops[u] {
+            IrOp::Halt | IrOp::Trap | IrOp::Ret => {}
+            IrOp::Jmp { label } => {
+                if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+            }
+            IrOp::Jz { label, .. } | IrOp::Jnz { label, .. } => {
+                if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+                if u + 1 < n {
+                    relax(u + 1, 0, &mut dist, &mut heap);
+                }
+            }
+            IrOp::Call { .. } => {
+                if u + 1 < n {
+                    relax(u + 1, 0, &mut dist, &mut heap);
+                }
+            }
+            _ => {
+                if u + 1 < n {
+                    relax(u + 1, 0, &mut dist, &mut heap);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn compute_cfv_min_steps(
+    ops: &[IrOp],
+    label_to_ir_idx: &BTreeMap<u32, usize>,
+    node_cost: &[u64],
+) -> Vec<Option<u64>> {
+    let n = ops.len();
+    let mut sub_cache: BTreeMap<usize, Option<u64>> = BTreeMap::new();
+    for &op in ops {
+        if let IrOp::Call { label } = op {
+            if let Some(&t) = label_to_ir_idx.get(&label) {
+                sub_cache
+                    .entry(t)
+                    .or_insert_with(|| compute_subroutine_min_cost(t, ops, label_to_ir_idx, node_cost));
+            }
+        }
+    }
+
+    let mut dist = vec![u64::MAX; n];
+    let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+    dist[0] = node_cost[0];
+    heap.push(Reverse((node_cost[0], 0)));
+
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if d > dist[u] {
+            continue;
+        }
+        let relax = |v: usize, extra: u64, dist: &mut [u64], heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
+            let nd = d.saturating_add(extra).saturating_add(node_cost[v]);
+            if nd < dist[v] {
+                dist[v] = nd;
+                heap.push(Reverse((nd, v)));
+            }
+        };
+        match ops[u] {
+            IrOp::Halt | IrOp::Trap | IrOp::Ret => {}
+            IrOp::Jmp { label } => {
+                if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+            }
+            IrOp::Jz { label, .. } | IrOp::Jnz { label, .. } => {
+                if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+                if u + 1 < n {
+                    relax(u + 1, 0, &mut dist, &mut heap);
+                }
+            }
+            IrOp::Call { label } => {
+                if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                    if u + 1 < n {
+                        if let Some(sub_cost) = sub_cache.get(&t).copied().flatten() {
+                            relax(u + 1, sub_cost, &mut dist, &mut heap);
+                        }
+                    }
+                }
+            }
+            _ => {
+                if u + 1 < n {
+                    relax(u + 1, 0, &mut dist, &mut heap);
+                }
+            }
+        }
+    }
+
+    dist.into_iter()
+        .map(|d| if d == u64::MAX { None } else { Some(d) })
+        .collect()
+}
+
 pub fn compile(ops: &[IrOp], stream_nonce: u64) -> CompiledProgram {
+    try_compile(ops, stream_nonce).expect("invalid kiwi-vm IR program")
+}
+
+pub fn compile_with_random_nonce(ops: &[IrOp]) -> CompiledProgram {
+    try_compile_with_random_nonce(ops).expect("invalid kiwi-vm IR program")
+}
+
+pub fn try_compile_with_random_nonce(ops: &[IrOp]) -> Result<CompiledProgram, CompileError> {
+    try_compile(ops, generate_stream_nonce())
+}
+
+pub fn try_compile(ops: &[IrOp], stream_nonce: u64) -> Result<CompiledProgram, CompileError> {
     let has_control_flow = ops.iter().any(|op| {
         matches!(
             op,
@@ -119,7 +373,7 @@ pub fn compile(ops: &[IrOp], stream_nonce: u64) -> CompiledProgram {
                 | IrOp::Ret
         )
     });
-    compile_with_dead_paths(ops, stream_nonce, has_control_flow)
+    try_compile_with_dead_paths(ops, stream_nonce, has_control_flow)
 }
 
 pub fn compile_with_dead_paths(
@@ -127,9 +381,21 @@ pub fn compile_with_dead_paths(
     stream_nonce: u64,
     inject_dead_paths: bool,
 ) -> CompiledProgram {
+    try_compile_with_dead_paths(ops, stream_nonce, inject_dead_paths)
+        .expect("invalid kiwi-vm IR program")
+}
+
+pub fn try_compile_with_dead_paths(
+    ops: &[IrOp],
+    stream_nonce: u64,
+    inject_dead_paths: bool,
+) -> Result<CompiledProgram, CompileError> {
+    let label_to_ir_idx = validate_ops(ops)?;
+
     let mut rng = CompileRng::new(stream_nonce ^ VM_BUILD_ID ^ vm_compile_rng_salt());
     let mut plain: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(ops.len() * 24));
     let mut emitted_non_nop: u64 = 0;
+    let mut node_cost: Vec<u64> = vec![0; ops.len()];
 
     let has_user_cf = ops.iter().any(|op| {
         matches!(
@@ -143,19 +409,7 @@ pub fn compile_with_dead_paths(
         )
     });
 
-    let mut used_labels: BTreeSet<u32> = BTreeSet::new();
-    for &op in ops {
-        match op {
-            IrOp::Label(l)
-            | IrOp::Jmp { label: l }
-            | IrOp::Jz { label: l, .. }
-            | IrOp::Jnz { label: l, .. }
-            | IrOp::Call { label: l } => {
-                used_labels.insert(l);
-            }
-            _ => {}
-        }
-    }
+    let mut used_labels: BTreeSet<u32> = label_to_ir_idx.keys().copied().collect();
     let mut next_synth_label: u32 = 0xE000_0001;
     let alloc_synth_label = |used: &mut BTreeSet<u32>, cursor: &mut u32| -> u32 {
         while used.contains(cursor) {
@@ -177,6 +431,7 @@ pub fn compile_with_dead_paths(
     let mut label_to_block_pc: BTreeMap<u32, usize> = BTreeMap::new();
     let mut block_pc_to_label: BTreeMap<usize, u32> = BTreeMap::new();
     let mut fixups: Vec<(usize, u32)> = Vec::new();
+    let mut finalize_fixups: Vec<(usize, usize, u64)> = Vec::new();
     let mut seen_finalize = false;
 
     let push_reg = |buf: &mut Vec<u8>, r: u8| {
@@ -200,6 +455,7 @@ pub fn compile_with_dead_paths(
             plain.push(op_opaque_guard());
             push_reg(&mut plain, (rng.next() & 0x0F) as u8);
             emitted_non_nop += 1;
+            node_cost[idx] += 1;
         }
         if inject_dead_paths
             && allow_inject
@@ -215,14 +471,18 @@ pub fn compile_with_dead_paths(
             plain.extend_from_slice(&[0u8; 4]);
             plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
             emitted_non_nop += 1;
+            node_cost[idx] += 1;
 
-            // Decoy dead-path instructions (never executed unless attacker tampers).
             plain.push(op_assert_nonzero());
             push_reg(&mut plain, probe);
-            plain.extend_from_slice(&((rng.next() | 1) ^ imm_xor_mask).to_le_bytes());
+            let d_tag_pc = plain.len() as u64;
+            let d_enc_tag = (rng.next() | 1)
+                ^ imm_xor_mask
+                ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                ^ d_tag_pc.wrapping_mul(reg_step_mul);
+            plain.extend_from_slice(&d_enc_tag.to_le_bytes());
             plain.push(op_trap());
 
-            // Reseed label immediately after the decoy block.
             plain.push(op_block_sync());
             plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
             let block_pc = plain.len();
@@ -254,12 +514,14 @@ pub fn compile_with_dead_paths(
                 plain.extend_from_slice(&enc0.to_le_bytes());
                 plain.extend_from_slice(&enc1.to_le_bytes());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::LoadInput { dst, slot } => {
                 plain.push(op_load_input());
                 push_reg(&mut plain, dst);
                 plain.push(slot);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::MbaAdd { dst, lhs, rhs } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -271,6 +533,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::MbaSub { dst, lhs, rhs } => {
                 plain.push(op_mba_sub());
@@ -278,6 +541,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::MbaXor { dst, lhs, rhs } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -289,6 +553,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::MbaMul { dst, lhs, rhs } => {
                 plain.push(op_mba_mul());
@@ -296,6 +561,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::BitAnd { dst, lhs, rhs } => {
                 plain.push(op_bit_and());
@@ -303,6 +569,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::BitOr { dst, lhs, rhs } => {
                 plain.push(op_bit_or());
@@ -310,6 +577,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Rotl { dst, src, bits } => {
                 plain.push(op_rotl());
@@ -317,6 +585,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, src);
                 plain.push(bits & 63);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Shr { dst, src, bits } => {
                 plain.push(op_shr());
@@ -324,6 +593,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, src);
                 plain.push(bits & 63);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::CmpEq { dst, lhs, rhs } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -335,6 +605,7 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::CmpGe { dst, lhs, rhs } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -346,11 +617,13 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, lhs);
                 push_reg(&mut plain, rhs);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::FoldTrace { reg } => {
                 plain.push(op_fold_trace());
                 push_reg(&mut plain, reg);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::AssertZero { reg, poison_tag } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -359,8 +632,14 @@ pub fn compile_with_dead_paths(
                     op_assert_zero()
                 });
                 push_reg(&mut plain, reg);
-                plain.extend_from_slice(&(poison_tag ^ imm_xor_mask).to_le_bytes());
+                let tag_pc = plain.len() as u64;
+                let enc_tag = poison_tag
+                    ^ imm_xor_mask
+                    ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                    ^ tag_pc.wrapping_mul(reg_step_mul);
+                plain.extend_from_slice(&enc_tag.to_le_bytes());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::AssertNonZero { reg, poison_tag } => {
                 plain.push(if (rng.next() & 1) == 1 {
@@ -369,8 +648,14 @@ pub fn compile_with_dead_paths(
                     op_assert_nonzero()
                 });
                 push_reg(&mut plain, reg);
-                plain.extend_from_slice(&(poison_tag ^ imm_xor_mask).to_le_bytes());
+                let tag_pc = plain.len() as u64;
+                let enc_tag = poison_tag
+                    ^ imm_xor_mask
+                    ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                    ^ tag_pc.wrapping_mul(reg_step_mul);
+                plain.extend_from_slice(&enc_tag.to_le_bytes());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Select { dst, cond, a, b } => {
                 plain.push(op_select());
@@ -379,38 +664,43 @@ pub fn compile_with_dead_paths(
                 push_reg(&mut plain, a);
                 push_reg(&mut plain, b);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::MixSbox { dst, src } => {
                 plain.push(op_mix_sbox());
                 push_reg(&mut plain, dst);
                 push_reg(&mut plain, src);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Push { src } => {
                 plain.push(op_push());
                 push_reg(&mut plain, src);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Pop { dst } => {
                 plain.push(op_pop());
                 push_reg(&mut plain, dst);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::VerifySelf => {
                 plain.push(op_verify_self());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::OpaqueGuard { reg } => {
                 plain.push(op_opaque_guard());
                 push_reg(&mut plain, reg);
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Label(label_id) => {
                 plain.push(op_block_sync());
                 plain.extend_from_slice(&(label_id ^ lid_mask).to_le_bytes());
                 let block_pc = plain.len();
-                let prev = label_to_block_pc.insert(label_id, block_pc);
-                assert!(prev.is_none(), "duplicate VM Label({label_id})");
+                label_to_block_pc.insert(label_id, block_pc);
                 block_pc_to_label.insert(block_pc, label_id);
             }
             IrOp::Jmp { label } => {
@@ -420,6 +710,7 @@ pub fn compile_with_dead_paths(
                 plain.extend_from_slice(&(label ^ lid_mask).to_le_bytes());
                 fixups.push((fixup_pos, label));
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Jz { cond, label } => {
                 plain.push(op_jz());
@@ -429,6 +720,7 @@ pub fn compile_with_dead_paths(
                 plain.extend_from_slice(&(label ^ lid_mask).to_le_bytes());
                 fixups.push((fixup_pos, label));
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Jnz { cond, label } => {
                 plain.push(op_jnz());
@@ -438,6 +730,7 @@ pub fn compile_with_dead_paths(
                 plain.extend_from_slice(&(label ^ lid_mask).to_le_bytes());
                 fixups.push((fixup_pos, label));
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Call { label } => {
                 plain.push(op_call());
@@ -446,24 +739,29 @@ pub fn compile_with_dead_paths(
                 plain.extend_from_slice(&(label ^ lid_mask).to_le_bytes());
                 fixups.push((fixup_pos, label));
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Ret => {
                 plain.push(op_ret());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::Trap => {
                 plain.push(op_trap());
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
             }
             IrOp::FinalizeProof => {
                 seen_finalize = true;
                 emitted_non_nop += 1;
+                node_cost[idx] += 1;
                 plain.push(op_finalize_proof());
                 let mode_pc = plain.len() as u8;
                 let mode_byte = if has_user_cf { 1u8 } else { 0u8 };
                 plain.push(mode_byte ^ mode_pc.wrapping_mul(vm_reg_op_mask_salt()));
-                let expected = if has_user_cf { 1u64 } else { emitted_non_nop };
-                plain.extend_from_slice(&(expected ^ imm_xor_mask).to_le_bytes());
+                let exp_pos = plain.len();
+                plain.extend_from_slice(&[0u8; 8]);
+                finalize_fixups.push((exp_pos, idx, emitted_non_nop));
             }
             IrOp::Halt => {
                 plain.push(op_halt());
@@ -471,17 +769,32 @@ pub fn compile_with_dead_paths(
         }
     }
 
-    // Pass 2: patch forward and backward label target PCs.
     for (fixup_pos, label_id) in fixups {
         let target_pc = *label_to_block_pc
             .get(&label_id)
-            .unwrap_or_else(|| panic!("undefined VM Label({label_id})"));
+            .ok_or(CompileError::UndefinedLabel { label: label_id })?;
         let encoded_pc = ((target_pc as u32) ^ pc_mask).to_le_bytes();
         plain[fixup_pos..fixup_pos + 4].copy_from_slice(&encoded_pc);
     }
 
-    // Encrypt with 128-bit dual-lane ARX keystream, reseeding deterministically
-    // at every Label block boundary so branches/calls decrypt cleanly.
+    let cfv_min = if has_user_cf {
+        Some(compute_cfv_min_steps(ops, &label_to_ir_idx, &node_cost))
+    } else {
+        None
+    };
+
+    for (exp_pos, ir_idx, straight_ops) in finalize_fixups {
+        let expected = match &cfv_min {
+            Some(dists) => dists.get(ir_idx).copied().flatten().unwrap_or(1).max(1),
+            None => straight_ops,
+        };
+        let enc_exp = expected
+            ^ imm_xor_mask
+            ^ stream_nonce.rotate_right(VM_IMM_ROT)
+            ^ (exp_pos as u64).wrapping_mul(reg_step_weyl);
+        plain[exp_pos..exp_pos + 8].copy_from_slice(&enc_exp.to_le_bytes());
+    }
+
     let mut ks_s0 = vm_keystream_iv0() ^ stream_nonce.rotate_left(VM_IV_ROT);
     let mut ks_s1 = vm_keystream_iv1() ^ stream_nonce.rotate_right(VM_IV_ROT1);
     let mut prev_cipher = (VM_BUILD_ID & 0xFF) as u8;
@@ -506,12 +819,12 @@ pub fn compile_with_dead_paths(
 
     let mac = compute_program_mac(VM_BUILD_ID, stream_nonce, &ciphertext);
 
-    CompiledProgram {
+    Ok(CompiledProgram {
         build_id: VM_BUILD_ID,
         stream_nonce,
         ciphertext,
         mac,
-    }
+    })
 }
 
 pub(crate) fn compute_program_mac(build_id: u64, stream_nonce: u64, ciphertext: &[u8]) -> [u8; 32] {

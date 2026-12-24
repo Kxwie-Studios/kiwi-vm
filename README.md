@@ -19,8 +19,9 @@ See [Releases](https://github.com/Kxwie-Studios/kiwi-vm/releases/latest), [CHANG
 - **Control-flow virtualization & dead-path chaff (`src/compiler.rs`)**: Supports encrypted virtual branches (`Label`, `Jmp`, `Jz`, `Jnz`), an encrypted 16-slot virtual call stack (`Call`, `Ret`), extended ALU ops (`MbaMul`, `BitAnd`, `BitOr`, `Shr`, `Trap`), optional bounded cycle budgets (`VmConfig`), and opaque dead-path bytecode interleaving (`compile_with_dead_paths`).
 - **Shuffled precompiled dual policies**: Policy A and Policy B check entitlement/integrity invariants (including non-zero PE digest and valid epoch bounds) in independently shuffled orders with build-unique random poison tags and interleaved opaque guards.
 - **Masked indirect-threaded dispatch (`src/lib.rs`)**: Active handlers (including cloned `_b` variants) are registered in shuffled order into a 256-entry pointer-masked table; all unused slots jump to a silent poison trap.
-- **Self-check, execution-coupled MAC & monotone poison (`VerifySelf`, `FinalizeProof`)**: Uses a monotone sticky + ARX poison accumulator (preventing XOR self-cancellation), ILT-aware 32-byte handler prologue hashing, in-loop bytecode MAC re-verification, and exact executed non-NOP step verification.
-- **Authenticated context-bound poison diffusion (`ExecutionProof`)**: Seals proofs with a private keyed-BLAKE3 `proof_seal`, `program_digest`, and `ExecutionContext` (`execute_bound`, `execute_dual_bound`, `poison_diffusion_key_bound`, `unmask_secret`), returning `[0u8; 32]` only on an authentic, unpoisoned run matching the expected program and context.
+- **Self-check, execution-coupled MAC & monotone poison (`VerifySelf`, `FinalizeProof`)**: Uses a monotone sticky + ARX poison accumulator (preventing XOR self-cancellation), module-bounded ILT-aware 32-byte handler prologue hashing (`VmConfig::code_bounds`), periodic in-loop ciphertext MAC re-verification (`VmConfig::mac_recheck_interval`), and compile-time CFG shortest-path step verification.
+- **Authenticated context-bound key release (`ExecutionProof`)**: Seals proofs with a private keyed-BLAKE3 `proof_seal`, `program_digest`, and `ExecutionContext` (`execute_bound`, `execute_dual_bound`, `derive_release_key`, `seal_secret_to_proof`, `unseal_secret_with_proof`, `challenge_commitment_bound`, `poison_diffusion_key_bound`).
+- **Full 256-bit v2 entitlement policies (`src/policy.rs`)**: Shuffled 30-slot precompiled policy pair verifying full 256-bit `.text`, `.rdata`, and structural PE digests with non-zero invariants on all digests.
 
 ## Usage
 
@@ -28,7 +29,7 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.2.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.3.0" }
 ```
 
 ### Compiling and executing a custom policy

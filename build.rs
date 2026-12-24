@@ -881,6 +881,104 @@ fn build_shuffled_policy_ops(rng: &mut BuildRng) -> Vec<BuildIr> {
     ops
 }
 
+fn build_shuffled_policy_v2_ops(rng: &mut BuildRng) -> Vec<BuildIr> {
+    let mut ops = Vec::with_capacity(140);
+    ops.push(BuildIr::VerifySelf);
+    ops.push(BuildIr::LoadInput(0, 0));
+    ops.push(BuildIr::LoadInput(1, 1));
+    ops.push(BuildIr::LoadInput(2, 2));
+    ops.push(BuildIr::LoadInput(7, 27));
+    ops.push(BuildIr::LoadInput(8, 28));
+    ops.push(BuildIr::LoadInput(9, 29));
+    ops.push(BuildIr::Push(9));
+    ops.push(BuildIr::OpaqueGuard(7));
+
+    let tag_tier = rng.next_odd_u64();
+    let tag_dbg = rng.next_odd_u64();
+    let tag_exp = rng.next_odd_u64();
+    let tag_now_nz = rng.next_odd_u64();
+    let tag_text_nz = rng.next_odd_u64();
+    let tag_text_eq = rng.next_odd_u64();
+    let tag_rdata_nz = rng.next_odd_u64();
+    let tag_rdata_eq = rng.next_odd_u64();
+    let tag_struct_nz = rng.next_odd_u64();
+    let tag_struct_eq = rng.next_odd_u64();
+
+    let mut check_order = [0u8, 1, 2, 3, 4, 5, 6];
+    rng.shuffle(&mut check_order);
+
+    let emit_hash256_check = |ops: &mut Vec<BuildIr>, actual_base: u8, expected_base: u8, tag_nz: u64, tag_eq: u64| {
+        ops.push(BuildIr::LoadInput(3, actual_base));
+        ops.push(BuildIr::LoadInput(4, actual_base + 1));
+        ops.push(BuildIr::LoadInput(5, actual_base + 2));
+        ops.push(BuildIr::LoadInput(6, actual_base + 3));
+        ops.push(BuildIr::BitOr(10, 3, 4));
+        ops.push(BuildIr::BitOr(11, 5, 6));
+        ops.push(BuildIr::BitOr(10, 10, 11));
+        ops.push(BuildIr::AssertNonZero(10, tag_nz));
+
+        ops.push(BuildIr::LoadInput(10, expected_base));
+        ops.push(BuildIr::LoadInput(11, expected_base + 1));
+        ops.push(BuildIr::LoadInput(12, expected_base + 2));
+        ops.push(BuildIr::LoadInput(13, expected_base + 3));
+        ops.push(BuildIr::CmpEq(10, 3, 10));
+        ops.push(BuildIr::CmpEq(11, 4, 11));
+        ops.push(BuildIr::CmpEq(12, 5, 12));
+        ops.push(BuildIr::CmpEq(13, 6, 13));
+        ops.push(BuildIr::MbaAdd(10, 10, 11));
+        ops.push(BuildIr::MbaAdd(12, 12, 13));
+        ops.push(BuildIr::MbaAdd(14, 10, 12));
+        ops.push(BuildIr::LoadImm(15, 4));
+        ops.push(BuildIr::CmpEq(14, 14, 15));
+        ops.push(BuildIr::AssertNonZero(14, tag_eq));
+        ops.push(BuildIr::FoldTrace(3));
+        ops.push(BuildIr::FoldTrace(4));
+        ops.push(BuildIr::FoldTrace(5));
+        ops.push(BuildIr::FoldTrace(6));
+    };
+
+    for check in check_order {
+        match check {
+            0 => {
+                ops.push(BuildIr::CmpGe(10, 0, 1));
+                ops.push(BuildIr::AssertNonZero(10, tag_tier));
+            }
+            1 => {
+                ops.push(BuildIr::AssertZero(2, tag_dbg));
+            }
+            2 => {
+                ops.push(BuildIr::LoadImm(11, 1));
+                ops.push(BuildIr::CmpGe(12, 7, 11));
+                ops.push(BuildIr::AssertNonZero(12, tag_now_nz));
+            }
+            3 => {
+                ops.push(BuildIr::CmpGe(11, 8, 7));
+                ops.push(BuildIr::AssertNonZero(11, tag_exp));
+            }
+            4 => emit_hash256_check(&mut ops, 3, 7, tag_text_nz, tag_text_eq),
+            5 => emit_hash256_check(&mut ops, 11, 15, tag_rdata_nz, tag_rdata_eq),
+            _ => emit_hash256_check(&mut ops, 19, 23, tag_struct_nz, tag_struct_eq),
+        }
+    }
+
+    let mix_rot = rng.next_range(7, 53) as u8;
+    ops.push(BuildIr::Pop(14));
+    ops.push(BuildIr::LoadInput(3, 3));
+    ops.push(BuildIr::LoadInput(4, 19));
+    ops.push(BuildIr::MbaXor(12, 3, 14));
+    ops.push(BuildIr::Rotl(12, 12, mix_rot));
+    ops.push(BuildIr::MixSbox(12, 12));
+    ops.push(BuildIr::MbaAdd(13, 12, 4));
+    ops.push(BuildIr::MbaXor(13, 13, 0));
+    ops.push(BuildIr::FoldTrace(12));
+    ops.push(BuildIr::FoldTrace(13));
+    ops.push(BuildIr::FoldTrace(14));
+    ops.push(BuildIr::VerifySelf);
+    ops.push(BuildIr::FinalizeProof);
+    ops.push(BuildIr::Halt);
+    ops
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=KIWI_VM_BUILD_SECRET");
     println!("cargo:rerun-if-env-changed=KIWI_VM_BUILD_SEED");
@@ -1046,6 +1144,7 @@ fn main() {
     let ctx_key = rng.next_bytes32();
     let baseline_key = rng.next_bytes32();
     let policy_tag_key = rng.next_bytes32();
+    let release_key = rng.next_bytes32();
 
     let mask_reg_at = |reg: u8, pc: usize| -> u8 {
         (reg & 0x0F) ^ ((pc as u8).wrapping_mul(reg_op_mask_salt) & 0x0F)
@@ -1090,7 +1189,12 @@ fn main() {
                     plain.push(op_assert_nz);
                     let dp = plain.len();
                     plain.push(mask_reg_at(probe, dp));
-                    plain.extend_from_slice(&((rng_ref.next_odd_u64()) ^ imm_xor_mask).to_le_bytes());
+                    let d_tag_pc = plain.len() as u64;
+                    let d_enc_tag = rng_ref.next_odd_u64()
+                        ^ imm_xor_mask
+                        ^ nonce.rotate_left(imm_rot)
+                        ^ d_tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&d_enc_tag.to_le_bytes());
                     plain.push(op_trap);
 
                     // Sync label immediately after decoy block.
@@ -1201,14 +1305,24 @@ fn main() {
                         plain.push(if use_b { op_assert_z_b } else { op_assert_z });
                         let p1 = plain.len();
                         plain.push(mask_reg_at(r, p1));
-                        plain.extend_from_slice(&(tag ^ imm_xor_mask).to_le_bytes());
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = tag
+                            ^ imm_xor_mask
+                            ^ nonce.rotate_left(imm_rot)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
                         emitted_non_nop += 1;
                     }
                     BuildIr::AssertNonZero(r, tag) => {
                         plain.push(if use_b { op_assert_nz_b } else { op_assert_nz });
                         let p1 = plain.len();
                         plain.push(mask_reg_at(r, p1));
-                        plain.extend_from_slice(&(tag ^ imm_xor_mask).to_le_bytes());
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = tag
+                            ^ imm_xor_mask
+                            ^ nonce.rotate_left(imm_rot)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
                         emitted_non_nop += 1;
                     }
                     BuildIr::MixSbox(d, s) => {
@@ -1245,9 +1359,13 @@ fn main() {
                         emitted_non_nop += 1;
                         plain.push(op_finalize);
                         let mode_pc = plain.len() as u8;
-                        // Straight-line exact exec_ops mode (0).
                         plain.push(mode_pc.wrapping_mul(reg_op_mask_salt));
-                        plain.extend_from_slice(&(emitted_non_nop ^ imm_xor_mask).to_le_bytes());
+                        let exp_pc = plain.len() as u64;
+                        let enc_exp = emitted_non_nop
+                            ^ imm_xor_mask
+                            ^ nonce.rotate_right(imm_rot)
+                            ^ exp_pc.wrapping_mul(reg_step_weyl);
+                        plain.extend_from_slice(&enc_exp.to_le_bytes());
                     }
                     BuildIr::Halt => {
                         plain.push(op_halt);
@@ -1300,6 +1418,15 @@ fn main() {
     let (policy_ct_b, policy_mac_b) =
         compile_build_policy(&policy_ops_b, policy_nonce_b, true, &mut rng);
 
+    let policy_v2_ops_a = build_shuffled_policy_v2_ops(&mut rng);
+    let policy_v2_ops_b = build_shuffled_policy_v2_ops(&mut rng);
+    let policy_v2_nonce = rng.next_odd_u64();
+    let policy_v2_nonce_b = rng.next_odd_u64();
+    let (policy_v2_ct, policy_v2_mac) =
+        compile_build_policy(&policy_v2_ops_a, policy_v2_nonce, false, &mut rng);
+    let (policy_v2_ct_b, policy_v2_mac_b) =
+        compile_build_policy(&policy_v2_ops_b, policy_v2_nonce_b, true, &mut rng);
+
     let mut dispatch_order: Vec<u8> = (0..op_count as u8).collect();
     rng.shuffle(&mut dispatch_order);
 
@@ -1334,6 +1461,8 @@ fn main() {
     emit_split_u64(&mut out, "vm_compile_rng_m2", compile_rng_m2, &mut rng);
     emit_split_u64(&mut out, "precompiled_policy_nonce", policy_nonce, &mut rng);
     emit_split_u64(&mut out, "precompiled_policy_b_nonce", policy_nonce_b, &mut rng);
+    emit_split_u64(&mut out, "precompiled_policy_v2_nonce", policy_v2_nonce, &mut rng);
+    emit_split_u64(&mut out, "precompiled_policy_v2_b_nonce", policy_v2_nonce_b, &mut rng);
     out.push('\n');
 
     emit_quad_poly(&mut out, "vm_poly", &poly1, &mut rng);
@@ -1356,6 +1485,7 @@ fn main() {
     emit_masked_key32(&mut out, "vm_ctx_key", &ctx_key, &mut rng);
     emit_masked_key32(&mut out, "vm_baseline_key", &baseline_key, &mut rng);
     emit_masked_key32(&mut out, "vm_policy_tag_key", &policy_tag_key, &mut rng);
+    emit_masked_key32(&mut out, "vm_release_key", &release_key, &mut rng);
     out.push('\n');
 
     emit_masked_byte_table(&mut out, "vm_op", &op_bytes, &mut rng);
@@ -1409,6 +1539,42 @@ fn main() {
         policy_ct_b.len()
     ));
     for chunk in policy_ct_b.chunks(16) {
+        out.push_str("    ");
+        for b in chunk {
+            out.push_str(&format!("0x{b:02X}, "));
+        }
+        out.push('\n');
+    }
+    out.push_str("];\n");
+
+    out.push_str("\npub const PRECOMPILED_POLICY_V2_MAC: [u8; 32] = [");
+    for b in policy_v2_mac {
+        out.push_str(&format!("0x{b:02X}, "));
+    }
+    out.push_str("];\n");
+    out.push_str(&format!(
+        "pub const PRECOMPILED_POLICY_V2_CIPHERTEXT: [u8; {}] = [\n",
+        policy_v2_ct.len()
+    ));
+    for chunk in policy_v2_ct.chunks(16) {
+        out.push_str("    ");
+        for b in chunk {
+            out.push_str(&format!("0x{b:02X}, "));
+        }
+        out.push('\n');
+    }
+    out.push_str("];\n");
+
+    out.push_str("\npub const PRECOMPILED_POLICY_V2_B_MAC: [u8; 32] = [");
+    for b in policy_v2_mac_b {
+        out.push_str(&format!("0x{b:02X}, "));
+    }
+    out.push_str("];\n");
+    out.push_str(&format!(
+        "pub const PRECOMPILED_POLICY_V2_B_CIPHERTEXT: [u8; {}] = [\n",
+        policy_v2_ct_b.len()
+    ));
+    for chunk in policy_v2_ct_b.chunks(16) {
         out.push_str("    ");
         for b in chunk {
             out.push_str(&format!("0x{b:02X}, "));

@@ -16,10 +16,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-      - name: Check formatting and lints
+          components: clippy, rustfmt
+      - name: Check lints
         run: cargo clippy --all-targets -- -D warnings
-      - name: Run unit and integration tests
+      - name: Run debug unit and integration tests
         run: cargo test --all-targets
-      - name: Verify release build and tests
+      - name: Verify release build and tests with required build secret
+        env:
+          KIWI_VM_BUILD_SECRET: ci-ephemeral-secret-32bytes-minimum-key
+          KIWI_VM_REQUIRE_SECRET: "1"
         run: cargo test --release
+      - name: Verify rustdoc builds cleanly
+        run: cargo doc --no-deps

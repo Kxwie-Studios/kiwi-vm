@@ -1,11 +1,15 @@
-use kiwi_vm::compiler::{compile, compile_with_dead_paths, CompiledProgram, IrOp};
+use kiwi_vm::compiler::{
+    compile, compile_with_dead_paths, compile_with_random_nonce, try_compile, CompileError,
+    CompiledProgram, IrOp,
+};
 use kiwi_vm::mba::{
     ct_eq, ct_ge, ct_select, mba_add, mba_mul, mba_opaque_true, mba_poly_decode, mba_poly_encode,
     mba_sub, mba_xor,
 };
 use kiwi_vm::policy::{
-    build_entitlement_policy, entitlement_policy_ir, precompiled_entitlement_policy,
-    precompiled_entitlement_policy_pair,
+    build_entitlement_policy, build_entitlement_policy_v2, entitlement_policy_ir,
+    pack_entitlement_v2_inputs, precompiled_entitlement_policy, precompiled_entitlement_policy_pair,
+    precompiled_entitlement_policy_v2_pair,
 };
 use kiwi_vm::{dual_program_digest, ExecutionContext, KiwiVm, VmConfig, VmError, VM_BUILD_ID};
 
@@ -650,4 +654,173 @@ fn redteam_c4_build_id_is_never_raw_seed_or_secret_prefix() {
             );
         }
     }
+}
+
+#[test]
+fn v2_full_256bit_entitlement_policy_catches_upper_half_and_zero_digests() {
+    let (pa, pb) = precompiled_entitlement_policy_v2_pair();
+    let built = build_entitlement_policy_v2(0x7000_0001);
+    let text = [0x11u8; 32];
+    let rdata = [0x22u8; 32];
+    let structural = [0x33u8; 32];
+    let clean = pack_entitlement_v2_inputs(
+        2,
+        1,
+        0,
+        &text,
+        &text,
+        &rdata,
+        &rdata,
+        &structural,
+        &structural,
+        1_760_000_000,
+        1_760_000_900,
+        0xCAFE_BABE,
+    );
+    let ctx = ExecutionContext {
+        challenge_nonce: 0x55AA_1234,
+        hwid_binding: b"hwid-v2",
+        policy_digest: b"policy-v2",
+        runtime_flags: 0,
+    };
+
+    let mut vm = KiwiVm::new();
+    let ok_dual = vm.execute_dual_bound(&pa, &pb, &clean, &ctx).unwrap();
+    let ok_built = vm.execute_bound(&built, &clean, &ctx).unwrap();
+    assert!(ok_dual.is_clean());
+    assert!(ok_built.is_clean());
+
+    let mut bad_text_hi = text;
+    bad_text_hi[31] ^= 0x80;
+    let mut bad_rdata_hi = rdata;
+    bad_rdata_hi[24] ^= 0x01;
+    let mut bad_struct_hi = structural;
+    bad_struct_hi[20] ^= 0x40;
+    let zero_hash = [0u8; 32];
+
+    for bad in [
+        pack_entitlement_v2_inputs(2, 1, 0, &bad_text_hi, &text, &rdata, &rdata, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
+        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &bad_rdata_hi, &rdata, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
+        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &rdata, &rdata, &bad_struct_hi, &structural, 1_760_000_000, 1_760_000_900, 1),
+        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &zero_hash, &zero_hash, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
+        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &rdata, &rdata, &zero_hash, &zero_hash, 1_760_000_000, 1_760_000_900, 1),
+    ] {
+        let p = vm.execute_dual_bound(&pa, &pb, &bad, &ctx).unwrap();
+        assert!(!p.is_clean());
+        assert_ne!(p.key, ok_dual.key);
+    }
+}
+
+#[test]
+fn derive_release_key_and_seal_unseal_bind_to_proof_and_redact_debug() {
+    let (pa, pb) = precompiled_entitlement_policy_pair();
+    let clean_in = [
+        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x99,
+        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+    ];
+    let mut bad_in = clean_in;
+    bad_in[2] = 1;
+
+    let ctx = ExecutionContext {
+        challenge_nonce: 0xDEAD_1337,
+        hwid_binding: b"node-1",
+        policy_digest: b"pol-1",
+        runtime_flags: 0,
+    };
+    let wrong_ctx = ExecutionContext {
+        challenge_nonce: 0xDEAD_1338,
+        ..ctx
+    };
+    let dual_digest = dual_program_digest(&pa, &pb);
+
+    let mut vm = KiwiVm::new();
+    let clean = vm.execute_dual_bound(&pa, &pb, &clean_in, &ctx).unwrap();
+    let poisoned = vm.execute_dual_bound(&pa, &pb, &bad_in, &ctx).unwrap();
+
+    let dbg_str = format!("{clean:?}");
+    assert!(dbg_str.contains("[REDACTED]"));
+
+    let secret = [0x5Cu8; 32];
+    let sealed = clean.seal_secret_to_proof(&secret, b"envelope-key", &dual_digest, &ctx);
+    assert_ne!(sealed, secret);
+
+    let recovered = clean.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &ctx);
+    assert_eq!(*recovered, secret);
+
+    let wrong_domain = clean.unseal_secret_with_proof(&sealed, b"other-domain", &dual_digest, &ctx);
+    assert_ne!(*wrong_domain, secret);
+
+    let wrong_ctx_out = clean.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &wrong_ctx);
+    assert_ne!(*wrong_ctx_out, secret);
+
+    let poisoned_out = poisoned.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &ctx);
+    assert_ne!(*poisoned_out, secret);
+
+    let c_ok = clean.challenge_commitment_bound(99, "node-1", &dual_digest, &ctx);
+    let c_bad_ctx = clean.challenge_commitment_bound(99, "node-1", &dual_digest, &wrong_ctx);
+    let c_poison = poisoned.challenge_commitment_bound(99, "node-1", &dual_digest, &ctx);
+    assert_eq!(c_ok.len(), 64);
+    assert_ne!(c_ok, c_bad_ctx);
+    assert_ne!(c_ok, c_poison);
+}
+
+#[test]
+fn try_compile_validates_ir_and_random_nonce_diverges() {
+    use IrOp::*;
+    assert_eq!(try_compile(&[], 1), Err(CompileError::EmptyProgram));
+    assert_eq!(
+        try_compile(&[LoadImm { dst: 16, imm: 1 }, FinalizeProof, Halt], 1),
+        Err(CompileError::InvalidRegister { op_index: 0, reg: 16 })
+    );
+    assert_eq!(
+        try_compile(&[Rotl { dst: 0, src: 0, bits: 64 }, FinalizeProof, Halt], 1),
+        Err(CompileError::InvalidShift { op_index: 0, bits: 64 })
+    );
+    assert_eq!(
+        try_compile(&[Label(1), LoadImm { dst: 0, imm: 1 }, Label(1), Halt], 1),
+        Err(CompileError::DuplicateLabel { label: 1 })
+    );
+    assert_eq!(
+        try_compile(&[Jmp { label: 7 }, Halt], 1),
+        Err(CompileError::UndefinedLabel { label: 7 })
+    );
+    assert_eq!(
+        try_compile(&[LoadImm { dst: 0, imm: 1 }, Label(9)], 1),
+        Err(CompileError::LabelAtEndOfProgram { label: 9 })
+    );
+
+    let ir = [LoadImm { dst: 0, imm: 7 }, FinalizeProof, Halt];
+    let p1 = compile_with_random_nonce(&ir);
+    let p2 = compile_with_random_nonce(&ir);
+    assert_ne!(p1.stream_nonce, p2.stream_nonce);
+    let mut vm = KiwiVm::new();
+    assert!(vm.execute(&p1, &[]).unwrap().is_clean());
+    assert!(vm.execute(&p2, &[]).unwrap().is_clean());
+}
+
+#[test]
+fn vm_config_code_bounds_and_mac_recheck_interval() {
+    let prog = build_entitlement_policy(0x8888_1234);
+    let clean_in = [
+        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x42,
+        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+    ];
+
+    let mut recheck_vm = KiwiVm::with_config(VmConfig {
+        mac_recheck_interval: 1,
+        ..VmConfig::default()
+    });
+    assert!(recheck_vm.execute(&prog, &clean_in).unwrap().is_clean());
+
+    let mut oob_vm = KiwiVm::with_config(VmConfig {
+        code_bounds: Some((1, 2)),
+        ..VmConfig::default()
+    });
+    assert!(!oob_vm.execute(&prog, &clean_in).unwrap().is_clean());
+
+    let mut xom_vm = KiwiVm::with_config(VmConfig {
+        verify_handler_baseline: false,
+        ..VmConfig::default()
+    });
+    assert!(xom_vm.execute(&prog, &clean_in).unwrap().is_clean());
 }
