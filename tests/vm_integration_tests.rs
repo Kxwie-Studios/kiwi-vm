@@ -824,3 +824,33 @@ fn vm_config_code_bounds_and_mac_recheck_interval() {
     });
     assert!(xom_vm.execute(&prog, &clean_in).unwrap().is_clean());
 }
+
+#[test]
+fn multi_branch_finalize_proof_converges_cleanly_on_shared_exit_label() {
+    use IrOp::*;
+    const L_ALT: u32 = 10;
+    const L_EXIT: u32 = 20;
+    let prog = compile(
+        &[
+            LoadInput { dst: 0, slot: 0 },
+            Jz { cond: 0, label: L_ALT },
+            LoadImm { dst: 1, imm: 100 },
+            FoldTrace { reg: 1 },
+            FinalizeProof,
+            Jmp { label: L_EXIT },
+            Label(L_ALT),
+            LoadImm { dst: 1, imm: 200 },
+            FoldTrace { reg: 1 },
+            FinalizeProof,
+            Label(L_EXIT),
+            Halt,
+        ],
+        0xCAFE_BEEF_1400,
+    );
+    let mut vm = KiwiVm::new();
+    let p_a = vm.execute(&prog, &[1]).unwrap();
+    let p_b = vm.execute(&prog, &[0]).unwrap();
+    assert!(p_a.is_clean(), "branch A should be clean");
+    assert!(p_b.is_clean(), "branch B should be clean");
+    assert_ne!(p_a.key, p_b.key);
+}

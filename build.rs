@@ -1147,7 +1147,9 @@ fn main() {
     let release_key = rng.next_bytes32();
 
     let mask_reg_at = |reg: u8, pc: usize| -> u8 {
-        (reg & 0x0F) ^ ((pc as u8).wrapping_mul(reg_op_mask_salt) & 0x0F)
+        let lo = (reg & 0x0F) ^ ((pc as u8).wrapping_mul(reg_op_mask_salt) & 0x0F);
+        let chaff = ((pc as u64).wrapping_mul(reg_step_mul) ^ imm_xor_mask).rotate_right(11) as u8;
+        (chaff & 0xF0) | lo
     };
 
     let compile_build_policy =
@@ -1233,7 +1235,11 @@ fn main() {
                         plain.push(op_load_in);
                         let pc = plain.len();
                         plain.push(mask_reg_at(d, pc));
-                        plain.push(slot);
+                        let slot_pc = plain.len() as u8;
+                        let masked_slot = slot
+                            ^ slot_pc.wrapping_mul(reg_op_mask_salt)
+                            ^ (imm_xor_mask as u8);
+                        plain.push(masked_slot);
                         emitted_non_nop += 1;
                     }
                     BuildIr::MbaAdd(d, l, r) => {

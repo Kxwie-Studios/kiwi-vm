@@ -97,8 +97,9 @@ pub(crate) fn reseed_block_keystream(
 }
 
 #[inline]
-fn encode_reg(reg: u8, pc: usize) -> u8 {
-    (reg & 0x0F) ^ ((pc as u8).wrapping_mul(vm_reg_op_mask_salt()) & 0x0F)
+fn encode_reg(reg: u8, pc: usize, chaff: u8) -> u8 {
+    let lo = (reg & 0x0F) ^ ((pc as u8).wrapping_mul(vm_reg_op_mask_salt()) & 0x0F);
+    (chaff & 0xF0) | lo
 }
 
 struct CompileRng {
@@ -436,7 +437,9 @@ pub fn try_compile_with_dead_paths(
 
     let push_reg = |buf: &mut Vec<u8>, r: u8| {
         let pc = buf.len();
-        buf.push(encode_reg(r, pc));
+        let chaff = ((pc as u64).wrapping_mul(reg_step_mul) ^ stream_nonce ^ imm_xor_mask)
+            .rotate_right(11) as u8;
+        buf.push(encode_reg(r, pc, chaff));
     };
 
     for (idx, &op) in ops.iter().enumerate() {
@@ -519,7 +522,10 @@ pub fn try_compile_with_dead_paths(
             IrOp::LoadInput { dst, slot } => {
                 plain.push(op_load_input());
                 push_reg(&mut plain, dst);
-                plain.push(slot);
+                let slot_pc = plain.len() as u8;
+                let masked_slot =
+                    slot ^ slot_pc.wrapping_mul(vm_reg_op_mask_salt()) ^ (vm_imm_xor_mask() as u8);
+                plain.push(masked_slot);
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }

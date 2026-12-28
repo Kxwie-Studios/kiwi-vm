@@ -710,7 +710,10 @@ fn h_load_imm(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 fn h_load_input(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.begin_op();
     let dst = ctx.read_reg()?;
-    let slot = ctx.read_byte()? as usize;
+    let slot_pc = ctx.pc as u8;
+    let raw_slot = ctx.read_byte()?;
+    let slot = (raw_slot ^ slot_pc.wrapping_mul(vm_reg_op_mask_salt()) ^ (vm_imm_xor_mask() as u8))
+        as usize;
     let in_bounds = slot < ctx.inputs.len();
     let val = if in_bounds { ctx.inputs[slot] } else { 0 };
     // Empty inputs ALWAYS poison on LoadInput (even in legacy mode);
@@ -1015,10 +1018,6 @@ fn h_pop(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_block_sync(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    if ctx.finalized {
-        let tag = (vm_trace_salt() ^ (ctx.pc as u64).rotate_left(9)) | 1;
-        ctx.record_poison(1, tag);
-    }
     let lid = ctx.read_u32()? ^ ctx.lid_mask();
     let block_pc = ctx.pc as u64;
     let (ns0, ns1, np) = reseed_block_keystream(ctx.stream_nonce, block_pc, lid);
@@ -1030,9 +1029,18 @@ fn h_block_sync(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
 #[inline(never)]
 fn h_jmp(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
-    ctx.begin_op();
     let target_pc = (ctx.read_u32()? ^ ctx.pc_mask()) as usize;
     let lid = ctx.read_u32()? ^ ctx.lid_mask();
+    if ctx.finalized {
+        // Allow converging forward jumps to a shared exit Label -> Halt, but still poison backward loops
+        if target_pc <= ctx.pc {
+            let tag = (vm_trace_salt() ^ (ctx.pc as u64).rotate_left(11) ^ ctx.exec_ops) | 1;
+            ctx.record_poison(1, tag);
+        }
+        ctx.exec_ops = ctx.exec_ops.wrapping_add(1);
+    } else {
+        ctx.begin_op();
+    }
     ctx.jump_to_label(target_pc, lid)
 }
 
@@ -1275,9 +1283,13 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
         match b[i] {
             0xC5 => {
                 let opcode_idx = i + 2;
-                let _op = *b.get(opcode_idx)?;
+                let op = *b.get(opcode_idx)?;
                 let mlen = x86_64_modrm_len(&b[opcode_idx + 1..])?;
-                let total = opcode_idx + 1 + mlen;
+                let imm = usize::from(matches!(
+                    op,
+                    0x70..=0x73 | 0xC2 | 0xC4 | 0xC5 | 0xC6
+                ));
+                let total = opcode_idx + 1 + mlen + imm;
                 return (total <= b.len()).then_some(total);
             }
             0xC4 => {
@@ -1313,10 +1325,11 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
     i += 1;
 
     let body = match op {
-        0x50..=0x5F | 0x90 | 0x99 | 0xC3 | 0xC9 | 0xCC => 0,
-        0x6A | 0x70..=0x7F | 0xB0..=0xB7 | 0xCD | 0xEB => 1,
+        0x50..=0x5F | 0x90 | 0x98 | 0x99 | 0x9C | 0x9D | 0xC3 | 0xC9 | 0xCC => 0,
+        0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C | 0x6A | 0x70..=0x7F | 0xA8 | 0xB0..=0xB7 | 0xCD | 0xEB => 1,
         0xC2 => 2,
-        0x68 | 0xE8 | 0xE9 => {
+        0xC8 => 3,
+        0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D | 0x68 | 0xA9 | 0xE8 | 0xE9 => {
             if has_66 {
                 2
             } else {
@@ -1387,21 +1400,27 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
                 | 0x1F
                 | 0x28..=0x2F
                 | 0x40..=0x4F
-                | 0x57
-                | 0x6E
-                | 0x6F
+                | 0x50..=0x6F
+                | 0x74..=0x76
                 | 0x7E
                 | 0x7F
                 | 0x90..=0x9F
+                | 0xA3
+                | 0xA5
+                | 0xAB
+                | 0xAD
                 | 0xAF
+                | 0xB0..=0xB1
                 | 0xB6
                 | 0xB7
                 | 0xBC
                 | 0xBD
                 | 0xBE
                 | 0xBF
-                | 0xEF => x86_64_modrm_len(&b[i..])?,
-                0xBA => x86_64_modrm_len(&b[i..])? + 1,
+                | 0xC1
+                | 0xD0..=0xFE => x86_64_modrm_len(&b[i..])?,
+                0x70..=0x73 | 0xA4 | 0xAC | 0xBA | 0xC2 | 0xC4..=0xC6 => x86_64_modrm_len(&b[i..])? + 1,
+                0xA2 => 0,
                 _ => return None,
             }
         }
@@ -1451,12 +1470,13 @@ fn inspect_code_target(
     #[cfg(target_arch = "x86_64")]
     {
         let mut bp_detected = 0u64;
+        let head_page_rem = 4096usize - (addr & 0xFFF);
         let head_len = match code_bounds {
             Some((_, hi)) => (hi - addr).min(5),
-            None => 5,
+            None => head_page_rem.min(5),
         };
         if head_len < 5 {
-            return 1;
+            return if code_bounds.is_some() { 1 } else { 0 };
         }
         let ptr = addr as *const u8;
         let head = unsafe { core::slice::from_raw_parts(ptr, 5) };
@@ -1477,12 +1497,13 @@ fn inspect_code_target(
             hasher.update(&[0u8; 5]);
         }
 
+        let target_page_rem = 4096usize - (target & 0xFFF);
         let win_len = match code_bounds {
             Some((_, hi)) => (hi.saturating_sub(target)).min(32),
-            None => 32,
+            None => target_page_rem.min(32),
         };
         if win_len < 2 {
-            return 1;
+            return if code_bounds.is_some() { 1 } else { 0 };
         }
         let w = unsafe { core::slice::from_raw_parts(target as *const u8, win_len) };
         hasher.update(w);
@@ -1511,7 +1532,7 @@ fn inspect_code_target(
             if pos + 1 < win_len && b0 == 0xCD && w[pos + 1] == 0x03 {
                 bp_detected |= 1;
             }
-            if pos + 1 < win_len && b0 == 0x0F && w[pos + 1] == 0x0B {
+            if pos == 0 && pos + 1 < win_len && b0 == 0x0F && w[pos + 1] == 0x0B {
                 bp_detected |= 1;
             }
             if pos + 1 < win_len && b0 == 0xFF && w[pos + 1] == 0x25 {
@@ -1561,12 +1582,13 @@ fn inspect_code_target(
     #[cfg(target_arch = "aarch64")]
     {
         let mut bp_detected = 0u64;
+        let page_rem = 4096usize - (addr & 0xFFF);
         let win_len = match code_bounds {
             Some((_, hi)) => (hi.saturating_sub(addr)).min(32),
-            None => 32,
+            None => page_rem.min(32),
         };
         if win_len < 4 {
-            return 1;
+            return if code_bounds.is_some() { 1 } else { 0 };
         }
         let ptr = addr as *const u8;
         let w = unsafe { core::slice::from_raw_parts(ptr, win_len) };
