@@ -146,8 +146,8 @@ fn mod_inv_u64_runtime(a: u64) -> u64 {
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct ExecutionProof {
-    pub key: [u8; 32],
-    pub invariant_poison_accumulator: u64,
+    key: [u8; 32],
+    invariant_poison_accumulator: u64,
     proof_seal: [u8; 32],
     program_digest: [u8; 32],
     context_digest: [u8; 32],
@@ -200,6 +200,25 @@ impl ExecutionProof {
     #[inline(never)]
     pub fn verify_seal(&self) -> bool {
         ct_eq(self.seal_diff(), 0) == 1
+    }
+
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    pub fn poison_accumulator(&self) -> u64 {
+        self.invariant_poison_accumulator
+    }
+
+    #[cfg(any(test, feature = "test-tamper"))]
+    #[doc(hidden)]
+    pub fn tamper_for_test(&mut self, key: Option<[u8; 32]>, poison: Option<u64>) {
+        if let Some(k) = key {
+            self.key = k;
+        }
+        if let Some(p) = poison {
+            self.invariant_poison_accumulator = p;
+        }
     }
 
     pub fn program_digest(&self) -> [u8; 32] {
@@ -526,9 +545,8 @@ impl<'a> VmCtx<'a> {
         self.reg_add[i] = next_add;
         self.reg_mul[i] = next_mul;
         self.reg_inv[i] = next_inv;
-        self.regs_enc[i] = core::hint::black_box(
-            val.wrapping_mul(next_mul).wrapping_add(next_add) ^ next_k,
-        );
+        self.regs_enc[i] =
+            core::hint::black_box(val.wrapping_mul(next_mul).wrapping_add(next_add) ^ next_k);
     }
 
     #[inline(always)]
@@ -716,8 +734,7 @@ fn h_load_input(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
         as usize;
     let in_bounds = slot < ctx.inputs.len();
     let val = if in_bounds { ctx.inputs[slot] } else { 0 };
-    // Empty inputs ALWAYS poison on LoadInput (even in legacy mode);
-    // out-of-bounds slots poison whenever strict_inputs is enabled.
+
     let empty_fail = u64::from(ctx.inputs.is_empty());
     let strict_oob = u64::from(!in_bounds && ctx.strict_inputs);
     let oob_fail = empty_fail | strict_oob;
@@ -1011,7 +1028,7 @@ fn h_pop(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
         .rotate_right(9)
         .wrapping_add(vm_reg_step_weyl());
     ctx.stack_slot_keys[slot] = scrub_k;
-    ctx.stack_enc[slot] = scrub_k; // encrypted zero
+    ctx.stack_enc[slot] = scrub_k;
     ctx.set_reg(d, v);
     Ok(())
 }
@@ -1032,7 +1049,6 @@ fn h_jmp(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     let target_pc = (ctx.read_u32()? ^ ctx.pc_mask()) as usize;
     let lid = ctx.read_u32()? ^ ctx.lid_mask();
     if ctx.finalized {
-        // Allow converging forward jumps to a shared exit Label -> Halt, but still poison backward loops
         if target_pc <= ctx.pc {
             let tag = (vm_trace_salt() ^ (ctx.pc as u64).rotate_left(11) ^ ctx.exec_ops) | 1;
             ctx.record_poison(1, tag);
@@ -1131,7 +1147,6 @@ fn h_ret(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     let saved_s1 = frame.ks_s1 ^ k2;
     let saved_prev = ((frame.prev_cipher ^ k3) & 0xFF) as u8;
 
-    // Rotate slot key and overwrite with encrypted zero frame.
     let nk = k0.rotate_right(9).wrapping_add(vm_reg_step_weyl());
     let nk1 = nk.wrapping_mul(vm_reg_step_mul()).rotate_left(7);
     let nk2 = nk1.wrapping_add(vm_reg_step_weyl()).rotate_right(13);
@@ -1285,10 +1300,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
                 let opcode_idx = i + 2;
                 let op = *b.get(opcode_idx)?;
                 let mlen = x86_64_modrm_len(&b[opcode_idx + 1..])?;
-                let imm = usize::from(matches!(
-                    op,
-                    0x70..=0x73 | 0xC2 | 0xC4 | 0xC5 | 0xC6
-                ));
+                let imm = usize::from(matches!(op, 0x70..=0x73 | 0xC2 | 0xC4 | 0xC5 | 0xC6));
                 let total = opcode_idx + 1 + mlen + imm;
                 return (total <= b.len()).then_some(total);
             }
@@ -1325,8 +1337,32 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
     i += 1;
 
     let body = match op {
-        0x50..=0x5F | 0x90 | 0x98 | 0x99 | 0x9C | 0x9D | 0xC3 | 0xC9 | 0xCC => 0,
-        0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C | 0x6A | 0x70..=0x7F | 0xA8 | 0xB0..=0xB7 | 0xCD | 0xEB => 1,
+        0x50..=0x5F
+        | 0x90
+        | 0x98
+        | 0x99
+        | 0x9C
+        | 0x9D
+        | 0xA4..=0xA7
+        | 0xAA..=0xAF
+        | 0xC3
+        | 0xC9
+        | 0xCC
+        | 0xF8..=0xFD => 0,
+        0x04
+        | 0x0C
+        | 0x14
+        | 0x1C
+        | 0x24
+        | 0x2C
+        | 0x34
+        | 0x3C
+        | 0x6A
+        | 0x70..=0x7F
+        | 0xA8
+        | 0xB0..=0xB7
+        | 0xCD
+        | 0xEB => 1,
         0xC2 => 2,
         0xC8 => 3,
         0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D | 0x68 | 0xA9 | 0xE8 | 0xE9 => {
@@ -1354,8 +1390,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
         | 0x30..=0x33
         | 0x38..=0x3B
         | 0x63
-        | 0x84..=0x8B
-        | 0x8D
+        | 0x84..=0x8E
         | 0x8F
         | 0xD0..=0xD3
         | 0xFE
@@ -1383,7 +1418,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
             let op2 = *b.get(i)?;
             i += 1;
             match op2 {
-                0x0B | 0x31 | 0xC8..=0xCF => 0,
+                0x05 | 0x0B | 0x31 | 0x77 | 0xA2 | 0xC8..=0xCF => 0,
                 0x80..=0x8F => 4,
                 0x38 => {
                     let _op3 = *b.get(i)?;
@@ -1409,6 +1444,7 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
                 | 0xA5
                 | 0xAB
                 | 0xAD
+                | 0xAE
                 | 0xAF
                 | 0xB0..=0xB1
                 | 0xB6
@@ -1419,8 +1455,9 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
                 | 0xBF
                 | 0xC1
                 | 0xD0..=0xFE => x86_64_modrm_len(&b[i..])?,
-                0x70..=0x73 | 0xA4 | 0xAC | 0xBA | 0xC2 | 0xC4..=0xC6 => x86_64_modrm_len(&b[i..])? + 1,
-                0xA2 => 0,
+                0x70..=0x73 | 0xA4 | 0xAC | 0xBA | 0xC2 | 0xC4..=0xC6 => {
+                    x86_64_modrm_len(&b[i..])? + 1
+                }
                 _ => return None,
             }
         }
@@ -1438,10 +1475,12 @@ fn x86_64_insn_len(b: &[u8]) -> Option<usize> {
 #[cfg(target_arch = "x86_64")]
 fn is_x64_abs_trampoline(w: &[u8], pos: usize) -> bool {
     if pos + 11 < w.len() && w[pos] == 0x48 {
-        if w[pos + 1] == 0xB8 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE0 || w[pos + 11] == 0xD0) {
+        if w[pos + 1] == 0xB8 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE0 || w[pos + 11] == 0xD0)
+        {
             return true;
         }
-        if w[pos + 1] == 0xB9 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE1 || w[pos + 11] == 0xD1) {
+        if w[pos + 1] == 0xB9 && w[pos + 10] == 0xFF && (w[pos + 11] == 0xE1 || w[pos + 11] == 0xD1)
+        {
             return true;
         }
     }
@@ -1454,6 +1493,104 @@ fn is_x64_abs_trampoline(w: &[u8], pos: usize) -> bool {
         }
     }
     false
+}
+
+#[cfg(target_arch = "x86_64")]
+fn inspect_x64_window(w: &[u8], target: usize, code_bounds: Option<(usize, usize)>) -> u64 {
+    let win_len = w.len();
+    if win_len == 0 {
+        return if code_bounds.is_some() { 1 } else { 0 };
+    }
+    let mut bp_detected = 0u64;
+    if w[0] == 0xCC || w[0] == 0xC3 {
+        bp_detected |= 1;
+    }
+    if win_len >= 2 && w[0] == 0xFF && w[1] == 0x25 {
+        bp_detected |= 1;
+    }
+    if w[0] == 0xE9 && win_len >= 5 {
+        let rel = i32::from_le_bytes([w[1], w[2], w[3], w[4]]) as isize;
+        let dst = ((target as isize).wrapping_add(5).wrapping_add(rel)) as usize;
+        if let Some((lo, hi)) = code_bounds {
+            if dst < lo || dst >= hi {
+                bp_detected |= 1;
+            }
+        } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
+            bp_detected |= 1;
+        }
+    }
+
+    let has_endbr64 = win_len >= 4
+        && w[0] == 0xF3
+        && w[1] == 0x0F
+        && w[2] == 0x1E
+        && (w[3] == 0xFA || w[3] == 0xFB);
+
+    let mut pos = 0usize;
+    while pos < win_len {
+        let b0 = w[pos];
+        if b0 == 0xCC {
+            bp_detected |= 1;
+        }
+        if pos + 1 < win_len && b0 == 0xCD && w[pos + 1] == 0x03 {
+            bp_detected |= 1;
+        }
+        if pos == 0 && pos + 1 < win_len && b0 == 0x0F && w[pos + 1] == 0x0B {
+            bp_detected |= 1;
+        }
+        if pos + 1 < win_len && b0 == 0xFF && w[pos + 1] == 0x25 {
+            if pos == 0 || (has_endbr64 && pos == 4) {
+                bp_detected |= 1;
+            }
+            break;
+        }
+        if is_x64_abs_trampoline(w, pos) {
+            bp_detected |= 1;
+        }
+        if pos + 5 < win_len && b0 == 0x68 && w[pos + 5] == 0xC3 {
+            bp_detected |= 1;
+        }
+        if b0 == 0xC3 || b0 == 0xC2 || b0 == 0xEB {
+            break;
+        }
+        if b0 == 0xE9 {
+            if pos + 4 < win_len {
+                let rel =
+                    i32::from_le_bytes([w[pos + 1], w[pos + 2], w[pos + 3], w[pos + 4]]) as isize;
+                let dst = ((target.wrapping_add(pos) as isize)
+                    .wrapping_add(5)
+                    .wrapping_add(rel)) as usize;
+                if let Some((lo, hi)) = code_bounds {
+                    if dst < lo || dst >= hi {
+                        bp_detected |= 1;
+                    }
+                } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
+                    bp_detected |= 1;
+                }
+            }
+            break;
+        }
+        match x86_64_insn_len(&w[pos..]) {
+            Some(n) if n > 0 && pos + n <= win_len => pos += n,
+            _ => {
+                pos += 1;
+                while pos < win_len {
+                    if is_x64_abs_trampoline(w, pos) {
+                        bp_detected |= 1;
+                    }
+                    if pos + 1 < win_len && w[pos] == 0xCD && w[pos + 1] == 0x03 {
+                        bp_detected |= 1;
+                    }
+                    if pos + 5 < win_len && w[pos] == 0x68 && w[pos + 5] == 0xC3 {
+                        bp_detected |= 1;
+                    }
+                    pos += 1;
+                }
+                break;
+            }
+        }
+    }
+    bp_detected
 }
 
 fn inspect_code_target(
@@ -1469,19 +1606,18 @@ fn inspect_code_target(
 
     #[cfg(target_arch = "x86_64")]
     {
-        let mut bp_detected = 0u64;
         let head_page_rem = 4096usize - (addr & 0xFFF);
         let head_len = match code_bounds {
             Some((_, hi)) => (hi - addr).min(5),
             None => head_page_rem.min(5),
         };
-        if head_len < 5 {
+        if head_len == 0 {
             return if code_bounds.is_some() { 1 } else { 0 };
         }
         let ptr = addr as *const u8;
-        let head = unsafe { core::slice::from_raw_parts(ptr, 5) };
+        let head = unsafe { core::slice::from_raw_parts(ptr, head_len) };
         let mut target = addr;
-        if head[0] == 0xE9 {
+        if head_len == 5 && head[0] == 0xE9 {
             hasher.update(head);
             let rel = i32::from_le_bytes([head[1], head[2], head[3], head[4]]) as isize;
             let resolved = ((addr as isize).wrapping_add(5).wrapping_add(rel)) as usize;
@@ -1502,81 +1638,12 @@ fn inspect_code_target(
             Some((_, hi)) => (hi.saturating_sub(target)).min(32),
             None => target_page_rem.min(32),
         };
-        if win_len < 2 {
+        if win_len == 0 {
             return if code_bounds.is_some() { 1 } else { 0 };
         }
         let w = unsafe { core::slice::from_raw_parts(target as *const u8, win_len) };
         hasher.update(w);
-
-        if w[0] == 0xCC || w[0] == 0xC3 || (w[0] == 0xFF && w[1] == 0x25) {
-            bp_detected |= 1;
-        }
-        if w[0] == 0xE9 && win_len >= 5 {
-            let rel = i32::from_le_bytes([w[1], w[2], w[3], w[4]]) as isize;
-            let dst = ((target as isize).wrapping_add(5).wrapping_add(rel)) as usize;
-            if let Some((lo, hi)) = code_bounds {
-                if dst < lo || dst >= hi {
-                    bp_detected |= 1;
-                }
-            } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
-                bp_detected |= 1;
-            }
-        }
-
-        let mut pos = 0usize;
-        while pos < win_len {
-            let b0 = w[pos];
-            if b0 == 0xCC {
-                bp_detected |= 1;
-            }
-            if pos + 1 < win_len && b0 == 0xCD && w[pos + 1] == 0x03 {
-                bp_detected |= 1;
-            }
-            if pos == 0 && pos + 1 < win_len && b0 == 0x0F && w[pos + 1] == 0x0B {
-                bp_detected |= 1;
-            }
-            if pos + 1 < win_len && b0 == 0xFF && w[pos + 1] == 0x25 {
-                bp_detected |= 1;
-            }
-            if is_x64_abs_trampoline(w, pos) {
-                bp_detected |= 1;
-            }
-            if pos + 5 < win_len && b0 == 0x68 && w[pos + 5] == 0xC3 {
-                bp_detected |= 1;
-            }
-            if b0 == 0xC3 || b0 == 0xC2 || b0 == 0xEB {
-                break;
-            }
-            if b0 == 0xE9 {
-                if pos + 4 < win_len {
-                    let rel = i32::from_le_bytes([w[pos + 1], w[pos + 2], w[pos + 3], w[pos + 4]])
-                        as isize;
-                    let dst = ((target.wrapping_add(pos) as isize)
-                        .wrapping_add(5)
-                        .wrapping_add(rel)) as usize;
-                    if let Some((lo, hi)) = code_bounds {
-                        if dst < lo || dst >= hi {
-                            bp_detected |= 1;
-                        }
-                    } else if rel.unsigned_abs() > 32 * 1024 * 1024 {
-                        bp_detected |= 1;
-                    }
-                }
-                break;
-            }
-            match x86_64_insn_len(&w[pos..]) {
-                Some(n) if n > 0 && pos + n <= win_len => pos += n,
-                _ => {
-                    for j in pos..win_len {
-                        if is_x64_abs_trampoline(w, j) {
-                            bp_detected |= 1;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        bp_detected
+        inspect_x64_window(w, target, code_bounds)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -1682,8 +1749,6 @@ fn h_finalize_proof(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
         ^ exp_pc.wrapping_mul(vm_reg_step_weyl());
     ctx.trace.update(&ctx.exec_ops.to_le_bytes());
 
-    // Straight-line programs enforce exact exec_ops == expected_ops;
-    // control-flow programs enforce exec_ops >= expected_ops.
     let is_exact = ct_eq(mode as u64, 0);
     let is_cf = ct_eq(mode as u64, 1);
     let eq_ok = ct_eq(ctx.exec_ops, expected_ops);
@@ -1693,7 +1758,6 @@ fn h_finalize_proof(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     let skip_tag = (vm_reg_step_weyl() ^ (ctx.pc as u64).rotate_left(13)) | 1;
     ctx.record_poison(ops_failed, skip_tag);
 
-    // Re-verify full ciphertext MAC inside finalize to detect mid-execution ciphertext patching.
     let live_mac = compute_program_mac(VM_BUILD_ID, ctx.stream_nonce, ctx.ciphertext);
     let mac_bad = ct_bytes32_diff(&live_mac, &ctx.prog_mac);
     let mac_tag = (vm_trace_salt() ^ ctx.exec_ops.rotate_left(7)) | 1;
@@ -1885,8 +1949,6 @@ impl KiwiVm {
         let program_digest = prog.digest();
         let ctx_tweak = exec_ctx.digest();
 
-        // Compute keyed BLAKE3 program MAC and couple any mismatch directly into
-        // keystream state, trace, and poison accumulator BEFORE returning InvalidMac.
         let expected_mac = compute_program_mac(prog.build_id, prog.stream_nonce, &prog.ciphertext);
         let mut mac_diff = 0u8;
         let mut mac_xor_bytes = [0u8; 32];
@@ -1917,7 +1979,6 @@ impl KiwiVm {
         let ctx_lo = u64::from_le_bytes(ctx_tweak[0..8].try_into().unwrap());
         let ctx_hi = u64::from_le_bytes(ctx_tweak[8..16].try_into().unwrap());
 
-        // Initialize affine + XOR encoded register file (logical zeros).
         let mut reg_keys = [0u64; 16];
         let mut reg_mul = [1u64; 16];
         let mut reg_inv = [1u64; 16];
@@ -1942,10 +2003,9 @@ impl KiwiVm {
             reg_add[i] = a;
             reg_mul[i] = m;
             reg_inv[i] = inv;
-            regs_enc[i] = a ^ k; // (0 * m + a) ^ k
+            regs_enc[i] = a ^ k;
         }
 
-        // Initialize encrypted data stack with encrypted zeros.
         let stack_key = k_seed.rotate_left(VM_IV_ROT) ^ vm_trace_salt();
         let mut stack_slot_keys = [0u64; 32];
         let mut stack_enc = [0u64; 32];
@@ -1956,7 +2016,6 @@ impl KiwiVm {
             stack_enc[i] = sk;
         }
 
-        // Initialize encrypted 16-slot call stack with encrypted zero frames.
         let call_stack_key = sk.rotate_right(13) ^ vm_mba_mask_a();
         let mut call_stack_keys = [0u64; 16];
         let mut call_stack_enc = [CallFrameEnc::default(); 16];
@@ -2063,7 +2122,6 @@ impl KiwiVm {
             handler(&mut ctx)?;
         }
 
-        // Poison on reaching EOF without executing Halt.
         if !ctx.clean_halt {
             let eof_tag = (vm_trace_salt() ^ (ctx.pc as u64).rotate_left(15) ^ ctx.exec_ops) | 1;
             ctx.record_poison(1, eof_tag);
@@ -2072,8 +2130,6 @@ impl KiwiVm {
         let mut key = ctx.finalized_key.ok_or(VmError::MissingProof)?;
         let final_poison = ctx.finalize_poison_word();
         if final_poison != ctx.finalized_poison {
-            // Post-finalize tampering (duplicate FinalizeProof, trailing ops, or EOF without Halt):
-            // diverge key deterministically as well.
             let tkey = vm_trace_key();
             let mut rh = blake3::Hasher::new_keyed(&tkey);
             rh.update(&key);
@@ -2099,7 +2155,13 @@ impl KiwiVm {
         inputs: &[u64],
     ) -> Result<ExecutionProof, VmError> {
         let default_ctx = ExecutionContext::default();
-        self.execute_dual_internal(prog_a, prog_b, inputs, &default_ctx, self.config.strict_inputs)
+        self.execute_dual_internal(
+            prog_a,
+            prog_b,
+            inputs,
+            &default_ctx,
+            self.config.strict_inputs,
+        )
     }
 
     pub fn execute_dual_bound(
@@ -2130,7 +2192,8 @@ impl KiwiVm {
         let seal_err = pa.seal_diff() | pb.seal_diff();
         let raw_or = pa.invariant_poison_accumulator | pb.invariant_poison_accumulator | seal_err;
         let raw_mix = pa.invariant_poison_accumulator.rotate_left(17)
-            ^ pb.invariant_poison_accumulator.wrapping_mul(vm_reg_step_mul())
+            ^ pb.invariant_poison_accumulator
+                .wrapping_mul(vm_reg_step_mul())
             ^ seal_err.wrapping_mul(vm_reg_step_weyl());
         let combined_poison = ct_select(ct_eq(raw_or, 0), 0, (raw_or ^ raw_mix) | 1);
 
@@ -2157,6 +2220,162 @@ impl Default for KiwiVm {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[macro_export]
+macro_rules! __kiwi_vm_stmt {
+    ($ops:ident; load_input($dst:expr, $slot:expr)) => {
+        $ops.push($crate::compiler::IrOp::LoadInput {
+            dst: $dst,
+            slot: $slot,
+        });
+    };
+    ($ops:ident; load_imm($dst:expr, $imm:expr)) => {
+        $ops.push($crate::compiler::IrOp::LoadImm {
+            dst: $dst,
+            imm: $imm,
+        });
+    };
+    ($ops:ident; add($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::MbaAdd {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; sub($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::MbaSub {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; xor($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::MbaXor {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; mul($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::MbaMul {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; bit_and($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::BitAnd {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; bit_or($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::BitOr {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; rotl($dst:expr, $src:expr, $bits:expr)) => {
+        $ops.push($crate::compiler::IrOp::Rotl {
+            dst: $dst,
+            src: $src,
+            bits: $bits,
+        });
+    };
+    ($ops:ident; shr($dst:expr, $src:expr, $bits:expr)) => {
+        $ops.push($crate::compiler::IrOp::Shr {
+            dst: $dst,
+            src: $src,
+            bits: $bits,
+        });
+    };
+    ($ops:ident; cmp_eq($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::CmpEq {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; cmp_ge($dst:expr, $lhs:expr, $rhs:expr)) => {
+        $ops.push($crate::compiler::IrOp::CmpGe {
+            dst: $dst,
+            lhs: $lhs,
+            rhs: $rhs,
+        });
+    };
+    ($ops:ident; select($dst:expr, $cond:expr, $t:expr, $f:expr)) => {
+        $ops.push($crate::compiler::IrOp::Select {
+            dst: $dst,
+            cond: $cond,
+            if_true: $t,
+            if_false: $f,
+        });
+    };
+    ($ops:ident; assert_zero($reg:expr, $tag:expr)) => {
+        $ops.push($crate::compiler::IrOp::AssertZero {
+            reg: $reg,
+            poison_tag: $tag,
+        });
+    };
+    ($ops:ident; assert_nonzero($reg:expr, $tag:expr)) => {
+        $ops.push($crate::compiler::IrOp::AssertNonZero {
+            reg: $reg,
+            poison_tag: $tag,
+        });
+    };
+    ($ops:ident; fold($reg:expr)) => {
+        $ops.push($crate::compiler::IrOp::FoldTrace { reg: $reg });
+    };
+    ($ops:ident; verify_self) => {
+        $ops.push($crate::compiler::IrOp::VerifySelf);
+    };
+    ($ops:ident; opaque_guard($reg:expr)) => {
+        $ops.push($crate::compiler::IrOp::OpaqueGuard { reg: $reg });
+    };
+    ($ops:ident; label($id:expr)) => {
+        $ops.push($crate::compiler::IrOp::Label($id));
+    };
+    ($ops:ident; jmp($id:expr)) => {
+        $ops.push($crate::compiler::IrOp::Jmp($id));
+    };
+    ($ops:ident; jz($reg:expr, $id:expr)) => {
+        $ops.push($crate::compiler::IrOp::Jz {
+            reg: $reg,
+            label: $id,
+        });
+    };
+    ($ops:ident; jnz($reg:expr, $id:expr)) => {
+        $ops.push($crate::compiler::IrOp::Jnz {
+            reg: $reg,
+            label: $id,
+        });
+    };
+    ($ops:ident; call($id:expr)) => {
+        $ops.push($crate::compiler::IrOp::Call($id));
+    };
+    ($ops:ident; ret) => {
+        $ops.push($crate::compiler::IrOp::Ret);
+    };
+    ($ops:ident; finalize) => {
+        $ops.push($crate::compiler::IrOp::FinalizeProof);
+    };
+    ($ops:ident; halt) => {
+        $ops.push($crate::compiler::IrOp::Halt);
+    };
+}
+
+#[macro_export]
+macro_rules! kiwi_vm_policy {
+    (nonce: $nonce:expr; $($op:ident $(($($arg:expr),* $(,)?))?);+ $(;)?) => {{
+        let mut ops = ::std::vec::Vec::new();
+        $(
+            $crate::__kiwi_vm_stmt!(ops; $op $(($($arg),*))?);
+        )+
+        $crate::compiler::compile(&ops, $nonce)
+    }};
 }
 
 #[cfg(test)]
@@ -2243,8 +2462,20 @@ mod tests {
     fn rdata_tamper_triggers_poison_diffusion() {
         let prog = build_entitlement_policy(0x4242_1337_8899_AABB);
         let clean_14: [u64; 14] = [
-            1, 1, 0, 0x1111, 0x2222, 0x1111, 0x2222, 1_700_000_000, 1_700_000_900, 0x999,
-            0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB,
+            1,
+            1,
+            0,
+            0x1111,
+            0x2222,
+            0x1111,
+            0x2222,
+            1_700_000_000,
+            1_700_000_900,
+            0x999,
+            0xAAAA,
+            0xBBBB,
+            0xAAAA,
+            0xBBBB,
         ];
         let mut bad_rdata = clean_14;
         bad_rdata[10] ^= 1;
@@ -2266,8 +2497,20 @@ mod tests {
         assert_ne!(pa.stream_nonce, pb.stream_nonce);
 
         let clean_14: [u64; 14] = [
-            1, 1, 0, 0x1111, 0x2222, 0x1111, 0x2222, 1_700_000_000, 1_700_000_900, 0x777,
-            0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB,
+            1,
+            1,
+            0,
+            0x1111,
+            0x2222,
+            0x1111,
+            0x2222,
+            1_700_000_000,
+            1_700_000_900,
+            0x777,
+            0xAAAA,
+            0xBBBB,
+            0xAAAA,
+            0xBBBB,
         ];
         let mut bad_dbg = clean_14;
         bad_dbg[2] = 1 << 19;
@@ -2279,6 +2522,79 @@ mod tests {
         assert_eq!(ok.poison_diffusion_key(), [0u8; 32]);
         assert!(!bad.is_clean());
         assert_ne!(bad.poison_diffusion_key(), [0u8; 32]);
-        assert_ne!(ok.key, bad.key);
+        assert_ne!(ok.key(), bad.key());
+    }
+
+    #[test]
+    fn kiwi_vm_policy_macro_compiles_and_executes() {
+        let prog = kiwi_vm_policy!(
+            nonce: 0x55AA_1337_0001;
+            load_input(0, 0);
+            load_imm(1, 10);
+            cmp_ge(2, 0, 1);
+            assert_nonzero(2, 0xA101_0000_0000_0001);
+            verify_self;
+            fold(0);
+            finalize;
+            halt;
+        );
+        let mut vm = KiwiVm::new();
+        let ok = vm.execute(&prog, &[12]).unwrap();
+        let bad = vm.execute(&prog, &[4]).unwrap();
+        assert!(ok.is_clean());
+        assert_eq!(ok.poison_accumulator(), 0);
+        assert!(!bad.is_clean());
+        assert_ne!(bad.poison_accumulator(), 0);
+        assert_ne!(ok.key(), bad.key());
+    }
+
+    #[test]
+    fn execution_proof_private_fields_resist_in_memory_forgery() {
+        let prog = build_entitlement_policy(0xC200_1111);
+        let clean_in = sample_inputs(1, 1, 0, 0xAAAA, 0xAAAA, 1_760_000_000, 1_760_000_900);
+        let bad_in = sample_inputs(1, 1, 0x10, 0xAAAA, 0xAAAA, 1_760_000_000, 1_760_000_900);
+        let mut vm = KiwiVm::new();
+        let clean = vm.execute(&prog, &clean_in).unwrap();
+        let poisoned = vm.execute(&prog, &bad_in).unwrap();
+
+        let mut forged_zero = poisoned.clone();
+        forged_zero.invariant_poison_accumulator = 0;
+        assert!(!forged_zero.verify_seal());
+        assert!(!forged_zero.is_clean());
+        assert_ne!(forged_zero.poison_diffusion_key(), [0u8; 32]);
+
+        let mut mutated_key = clean.clone();
+        mutated_key.key[0] ^= 0x01;
+        assert!(!mutated_key.verify_seal());
+        assert!(!mutated_key.is_clean());
+        assert_ne!(mutated_key.poison_diffusion_key(), [0u8; 32]);
+
+        let mut spliced = poisoned.clone();
+        spliced.key = clean.key;
+        spliced.invariant_poison_accumulator = 0;
+        assert!(!spliced.verify_seal());
+        assert!(!spliced.is_clean());
+        assert_ne!(spliced.poison_diffusion_key(), [0u8; 32]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn inspect_x64_window_handles_pic_tailcall_and_short_page_tail() {
+        let pic_tailcall: [u8; 16] = [
+            0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xC4, 0x28, 0xFF, 0x25, 0x10, 0x00, 0x00, 0x00,
+            0x90, 0x90,
+        ];
+        assert_eq!(inspect_x64_window(&pic_tailcall, 0x1000, None), 0);
+
+        let entry_iat_hook: [u8; 8] = [0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90];
+        assert_eq!(inspect_x64_window(&entry_iat_hook, 0x1000, None), 1);
+
+        let endbr_iat_hook: [u8; 12] = [
+            0xF3, 0x0F, 0x1E, 0xFA, 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90,
+        ];
+        assert_eq!(inspect_x64_window(&endbr_iat_hook, 0x1000, None), 1);
+
+        let short_bp: [u8; 3] = [0xCC, 0x90, 0x90];
+        assert_eq!(inspect_x64_window(&short_bp, 0x1FFD, None), 1);
     }
 }

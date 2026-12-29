@@ -22,7 +22,7 @@
 ## Design
 
 - **Private build-secret codegen (`build.rs`)**: Every build derives a BLAKE3-backed RNG from `KIWI_VM_BUILD_SECRET` (plus optional `KIWI_VM_BUILD_SEED` or OS entropy, with `KIWI_VM_REQUIRE_SECRET=1` fail-closed enforcement in CI) and generates build-unique code for the 128-bit rolling keystream mixer (odd multipliers, Weyl constant, shift triple, feedback rotation, and 1 of 4 mixing topologies), opcode permutation, register permutation, 256-byte S-box, operand nibble mask, dispatch registration order, and 3-share masked keyed-BLAKE3 domain keys.
-- **Heterogeneous 3-share constant reconstruction**: Build constants and domain keys are reconstructed through randomly selected 3-share volatile XOR/rotate/modular-inverse formulas rather than uniform `ENC ^ PAD` pairs.
+- **Heterogeneous 3-share constant reconstruction**: Build constants and domain keys are stored as `static` `.rodata` shares and reconstructed through `#[inline(never)]` randomly selected 3-share volatile XOR/rotate/modular-inverse formulas rather than uniform `ENC ^ PAD` pairs.
 - **Polymorphic MBA & non-linear permutation polynomials (`src/mba.rs`)**: `build.rs` chooses among 4–6 term basis MBA identities with compiler optimization barriers, exact quadratic permutation polynomials mod 2^64 (`P(x) = a2*x^2 + a1*x + a0` with even `a2`, odd `a1`), dual modular-inverse affine transforms (`A * A^-1 ≡ 1 mod 2^64`), and exact power-of-two zero invariants mod 2^64.
 - **Control-flow virtualization & dead-path chaff (`src/compiler.rs`)**: Supports encrypted virtual branches (`Label`, `Jmp`, `Jz`, `Jnz`), an encrypted 16-slot virtual call stack (`Call`, `Ret`), extended ALU ops (`MbaMul`, `BitAnd`, `BitOr`, `Shr`, `Trap`), optional bounded cycle budgets (`VmConfig`), and opaque dead-path bytecode interleaving (`compile_with_dead_paths`).
 - **Shuffled precompiled dual policies**: Policy A and Policy B check entitlement/integrity invariants (including non-zero PE digest and valid epoch bounds) in independently shuffled orders with build-unique random poison tags and interleaved opaque guards.
@@ -37,26 +37,23 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.4.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v1.5.0" }
 ```
 
 ### Compiling and executing a custom policy
 
 ```rust
-use kiwi_vm::compiler::{compile, IrOp};
-use kiwi_vm::KiwiVm;
+use kiwi_vm::{kiwi_vm_policy, KiwiVm};
 
-let program = compile(
-    &[
-        IrOp::LoadInput { dst: 0, slot: 0 },
-        IrOp::LoadImm { dst: 1, imm: 1 },
-        IrOp::CmpGe { dst: 2, lhs: 0, rhs: 1 },
-        IrOp::AssertNonZero { reg: 2, poison_tag: 0xA101_55AA_9011_0001 },
-        IrOp::FoldTrace { reg: 0 },
-        IrOp::FinalizeProof,
-        IrOp::Halt,
-    ],
-    0x1337_CAFE,
+let program = kiwi_vm_policy!(
+    nonce: 0x1337_CAFE;
+    load_input(0, 0);
+    load_imm(1, 1);
+    cmp_ge(2, 0, 1);
+    assert_nonzero(2, 0xA101_55AA_9011_0001);
+    fold(0);
+    finalize;
+    halt;
 );
 
 let mut vm = KiwiVm::new();
@@ -98,16 +95,27 @@ cargo build --release
 
 Optionally pair with `KIWI_VM_BUILD_SEED` (64-bit hex) for reproducible builds under that secret.
 
+## Benchmark
+
+Measured with `cargo run --release --example bench` on Windows x86_64 (`109` IR ops, `818 B` encrypted v2 entitlement bytecode):
+
+| Workload | Latency | Throughput |
+| --- | --- | --- |
+| Single v2 policy (`execute_bound`) | `49.4 us/exec` | `2.21 M VM ops/sec` |
+| Dual v2 policy + `derive_release_key` | `102.8 us/attestation` | - |
+
 ## Build & Test
 
 Requires Rust stable (`1.80+`). Cross-platform with zero OS-specific dependencies.
 
 ```powershell
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
-cargo test --release
+cargo test --release --features test-tamper
+cargo run --release --example bench
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

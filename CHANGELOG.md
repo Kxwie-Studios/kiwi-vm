@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.5.0
+
+### Added
+- **Declarative `kiwi_vm_policy!` macro**: Compiles inline policy statements (`load_input`, `load_imm`, `add`, `cmp_ge`, `assert_nonzero`, `verify_self`, `fold`, `label`/`jmp`/`jz`/`jnz`/`call`/`ret`, `finalize`, `halt`) into an encrypted `CompiledProgram` without hand-writing `IrOp` arrays.
+- **Reproducible benchmark (`examples/bench.rs`)**: Measures single v2 policy execution latency, VM instruction throughput, and dual v2 + `derive_release_key` attestation latency (`cargo run --release --example bench`).
+- **Release workflow & formatting check**: Added `cargo fmt --all -- --check` and `--features test-tamper` coverage to `ci.yml`, plus `.github/workflows/release.yml` publishing `.crate`, `.sha256`, and benchmark output on tag pushes.
+
+### Changed
+- **Private `ExecutionProof` internals**: Made `ExecutionProof.key` and `ExecutionProof.invariant_poison_accumulator` private with read-only `key()` and `poison_accumulator()` accessors (plus an opt-in `test-tamper` feature for external adversarial test suites).
+- **`.rodata`-backed split-share reconstruction (`build.rs`)**: Switched 3-share constants and tables from `const` + `#[inline(always)]` to `static` + `#[inline(never)]` (and non-forced inlining on byte tables) so `read_volatile` loads from `.rodata` without duplicating reconstruction code at every call site.
+
+### Fixed
+- **x86_64 prologue scanner (`inspect_code_target`)**: Inspects short page-tail windows (`head_len < 5`) instead of silently returning `0`, stops treating in-body PIC `FF 25` GOT/IAT tail-calls as hooks (still flags entry and post-`endbr64` `FF 25` detours), expands x86_64 instruction-length decoding, and scans past unknown opcodes for absolute trampolines and `int 3` stubs.
+
+## v1.4.0
+
+### Fixed
+- Clamped x86_64 handler prologue reads to 4 KiB page boundaries when `code_bounds` is unset so code near page ends never faults across unmapped pages.
+- Masked `LoadInput` slot indices with build-specific randomization and updated README header/branding.
+
 ## v1.3.0
 
 ### Added

@@ -8,8 +8,8 @@ use kiwi_vm::mba::{
 };
 use kiwi_vm::policy::{
     build_entitlement_policy, build_entitlement_policy_v2, entitlement_policy_ir,
-    pack_entitlement_v2_inputs, precompiled_entitlement_policy, precompiled_entitlement_policy_pair,
-    precompiled_entitlement_policy_v2_pair,
+    pack_entitlement_v2_inputs, precompiled_entitlement_policy,
+    precompiled_entitlement_policy_pair, precompiled_entitlement_policy_v2_pair,
 };
 use kiwi_vm::{dual_program_digest, ExecutionContext, KiwiVm, VmConfig, VmError, VM_BUILD_ID};
 
@@ -20,8 +20,15 @@ fn short_custom_program_executes_cleanly_and_poisons_on_assertion_failure() {
         &[
             LoadInput { dst: 0, slot: 0 },
             LoadImm { dst: 1, imm: 42 },
-            CmpEq { dst: 2, lhs: 0, rhs: 1 },
-            AssertNonZero { reg: 2, poison_tag: 0x1234_5678_9ABC_DEF0 },
+            CmpEq {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            },
+            AssertNonZero {
+                reg: 2,
+                poison_tag: 0x1234_5678_9ABC_DEF0,
+            },
             FoldTrace { reg: 0 },
             FinalizeProof,
             Halt,
@@ -39,7 +46,7 @@ fn short_custom_program_executes_cleanly_and_poisons_on_assertion_failure() {
     assert!(!bad.is_clean());
     assert!(bad.verify_seal());
     assert_ne!(bad.poison_diffusion_key(), [0u8; 32]);
-    assert_ne!(ok.key, bad.key);
+    assert_ne!(ok.key(), bad.key());
 }
 
 #[test]
@@ -49,16 +56,44 @@ fn full_isa_custom_program_roundtrips_through_masked_operands() {
         &[
             LoadInput { dst: 0, slot: 0 },
             LoadInput { dst: 1, slot: 1 },
-            MbaAdd { dst: 2, lhs: 0, rhs: 1 },
-            MbaSub { dst: 3, lhs: 2, rhs: 1 },
-            CmpEq { dst: 4, lhs: 3, rhs: 0 },
-            AssertNonZero { reg: 4, poison_tag: 0x1111_2222_3333_4445 },
-            Select { dst: 5, cond: 4, a: 2, b: 1 },
+            MbaAdd {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            },
+            MbaSub {
+                dst: 3,
+                lhs: 2,
+                rhs: 1,
+            },
+            CmpEq {
+                dst: 4,
+                lhs: 3,
+                rhs: 0,
+            },
+            AssertNonZero {
+                reg: 4,
+                poison_tag: 0x1111_2222_3333_4445,
+            },
+            Select {
+                dst: 5,
+                cond: 4,
+                a: 2,
+                b: 1,
+            },
             Push { src: 5 },
             Pop { dst: 6 },
-            Rotl { dst: 7, src: 6, bits: 13 },
+            Rotl {
+                dst: 7,
+                src: 6,
+                bits: 13,
+            },
             MixSbox { dst: 8, src: 7 },
-            MbaXor { dst: 9, lhs: 8, rhs: 0 },
+            MbaXor {
+                dst: 9,
+                lhs: 8,
+                rhs: 0,
+            },
             FoldTrace { reg: 9 },
             VerifySelf,
             FinalizeProof,
@@ -72,15 +107,27 @@ fn full_isa_custom_program_roundtrips_through_masked_operands() {
     let p2 = vm.execute(&prog, &[100, 251]).unwrap();
     assert!(p1.is_clean());
     assert!(p2.is_clean());
-    assert_ne!(p1.key, p2.key);
+    assert_ne!(p1.key(), p2.key());
 }
 
 #[test]
 fn precompiled_shuffled_policies_catch_every_individual_violation() {
     let (pa, pb) = precompiled_entitlement_policy_pair();
     let clean = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x1337,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x1337,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
     let mut vm = KiwiVm::new();
     let ok = vm.execute_dual(&pa, &pb, &clean).unwrap();
@@ -101,7 +148,7 @@ fn precompiled_shuffled_policies_catch_every_individual_violation() {
         let p = vm.execute_dual(&pa, &pb, &bad_in).unwrap();
         assert!(!p.is_clean());
         assert_ne!(p.poison_diffusion_key(), [0u8; 32]);
-        assert_ne!(p.key, ok.key);
+        assert_ne!(p.key(), ok.key());
     }
 }
 
@@ -113,22 +160,46 @@ fn compiled_program_json_roundtrip_preserves_execution() {
     assert_eq!(orig, decoded);
 
     let inputs = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x42,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x42,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
     let mut vm = KiwiVm::new();
     let p1 = vm.execute(&orig, &inputs).unwrap();
     let p2 = vm.execute(&decoded, &inputs).unwrap();
     assert!(p1.is_clean());
-    assert_eq!(p1.key, p2.key);
+    assert_eq!(p1.key(), p2.key());
 }
 
 #[test]
 fn replay_truncation_and_missing_finalize_are_rejected() {
     let mut vm = KiwiVm::new();
     let inputs = [
-        1u64, 1, 0, 0x10, 0x20, 0x10, 0x20, 1_760_000_000, 1_760_000_900, 0x99,
-        0x30, 0x40, 0x30, 0x40,
+        1u64,
+        1,
+        0,
+        0x10,
+        0x20,
+        0x10,
+        0x20,
+        1_760_000_000,
+        1_760_000_900,
+        0x99,
+        0x30,
+        0x40,
+        0x30,
+        0x40,
     ];
 
     let mut wrong_build = build_entitlement_policy(0x1111);
@@ -155,7 +226,10 @@ fn replay_truncation_and_missing_finalize_are_rejected() {
 #[test]
 fn stack_underflow_and_overflow_return_stack_fault() {
     let mut vm = KiwiVm::new();
-    let underflow = compile(&[IrOp::Pop { dst: 0 }, IrOp::FinalizeProof, IrOp::Halt], 0x4444);
+    let underflow = compile(
+        &[IrOp::Pop { dst: 0 }, IrOp::FinalizeProof, IrOp::Halt],
+        0x4444,
+    );
     assert!(matches!(
         vm.execute(&underflow, &[]),
         Err(VmError::StackFault)
@@ -178,8 +252,20 @@ fn stack_underflow_and_overflow_return_stack_fault() {
 fn challenge_commitment_diverges_on_poison_or_binding_mismatch() {
     let (pa, pb) = precompiled_entitlement_policy_pair();
     let clean_in = [
-        1u64, 1, 0, 0x11, 0x22, 0x11, 0x22, 1_760_000_000, 1_760_000_900, 0xABCD,
-        0x33, 0x44, 0x33, 0x44,
+        1u64,
+        1,
+        0,
+        0x11,
+        0x22,
+        0x11,
+        0x22,
+        1_760_000_000,
+        1_760_000_900,
+        0xABCD,
+        0x33,
+        0x44,
+        0x33,
+        0x44,
     ];
     let mut bad_in = clean_in;
     bad_in[2] = 1 << 5;
@@ -238,21 +324,22 @@ fn mba_primitives_match_native_ops_across_pseudo_random_space() {
     }
 }
 
-// =========================================================================
-// RED-TEAM SECURITY HARDENING REGRESSION SUITE
-// =========================================================================
-
 #[test]
 fn redteam_c1_repeated_identical_assertions_and_zero_tag_never_self_cancel() {
     use IrOp::*;
     let same_tag = 0xDEAD_BEEF_CAFE_BABEu64;
 
-    // 2x identical failing AssertNonZero with identical tag.
     let double_nz = compile(
         &[
             LoadInput { dst: 0, slot: 0 },
-            AssertNonZero { reg: 0, poison_tag: same_tag },
-            AssertNonZero { reg: 0, poison_tag: same_tag },
+            AssertNonZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
+            AssertNonZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
             VerifySelf,
             VerifySelf,
             OpaqueGuard { reg: 0 },
@@ -263,25 +350,38 @@ fn redteam_c1_repeated_identical_assertions_and_zero_tag_never_self_cancel() {
         0xC100_0001,
     );
 
-    // 4x identical failing AssertZero with identical tag.
     let quad_z = compile(
         &[
             LoadInput { dst: 0, slot: 0 },
-            AssertZero { reg: 0, poison_tag: same_tag },
-            AssertZero { reg: 0, poison_tag: same_tag },
-            AssertZero { reg: 0, poison_tag: same_tag },
-            AssertZero { reg: 0, poison_tag: same_tag },
+            AssertZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
+            AssertZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
+            AssertZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
+            AssertZero {
+                reg: 0,
+                poison_tag: same_tag,
+            },
             FinalizeProof,
             Halt,
         ],
         0xC100_0002,
     );
 
-    // poison_tag: 0 MUST still poison (delta | 1 enforced).
     let zero_tag_prog = compile(
         &[
             LoadInput { dst: 0, slot: 0 },
-            AssertNonZero { reg: 0, poison_tag: 0 },
+            AssertNonZero {
+                reg: 0,
+                poison_tag: 0,
+            },
             FinalizeProof,
             Halt,
         ],
@@ -291,29 +391,42 @@ fn redteam_c1_repeated_identical_assertions_and_zero_tag_never_self_cancel() {
     let mut vm = KiwiVm::new();
     let p_double = vm.execute(&double_nz, &[0]).unwrap();
     assert!(!p_double.is_clean());
-    assert_ne!(p_double.invariant_poison_accumulator, 0);
+    assert_ne!(p_double.poison_accumulator(), 0);
     assert_ne!(p_double.poison_diffusion_key(), [0u8; 32]);
 
     let p_quad = vm.execute(&quad_z, &[1]).unwrap();
     assert!(!p_quad.is_clean());
-    assert_ne!(p_quad.invariant_poison_accumulator, 0);
+    assert_ne!(p_quad.poison_accumulator(), 0);
     assert_ne!(p_quad.poison_diffusion_key(), [0u8; 32]);
 
     let p_zero_tag = vm.execute(&zero_tag_prog, &[0]).unwrap();
     assert!(!p_zero_tag.is_clean());
-    assert_ne!(p_zero_tag.invariant_poison_accumulator, 0);
+    assert_ne!(p_zero_tag.poison_accumulator(), 0);
     assert_ne!(p_zero_tag.poison_diffusion_key(), [0u8; 32]);
 }
 
+#[cfg(feature = "test-tamper")]
 #[test]
 fn redteam_c2_proof_memory_tampering_breaks_seal_and_emits_poison() {
     let prog = build_entitlement_policy(0xC200_1111);
     let clean_in = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x77,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x77,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
     let mut bad_in = clean_in;
-    bad_in[2] = 0x10; // debugger present
+    bad_in[2] = 0x10;
 
     let mut vm = KiwiVm::new();
     let clean = vm.execute(&prog, &clean_in).unwrap();
@@ -324,24 +437,22 @@ fn redteam_c2_proof_memory_tampering_breaks_seal_and_emits_poison() {
     assert!(poisoned.verify_seal());
     assert!(!poisoned.is_clean());
 
-    // Attack A: Attacker zeroes invariant_poison_accumulator in memory on a poisoned proof.
     let mut forged_zero = poisoned.clone();
-    forged_zero.invariant_poison_accumulator = 0;
+    forged_zero.tamper_for_test(None, Some(0));
     assert!(!forged_zero.verify_seal());
     assert!(!forged_zero.is_clean());
     assert_ne!(forged_zero.poison_diffusion_key(), [0u8; 32]);
 
-    // Attack B: Attacker mutates proof.key in memory on a clean proof.
     let mut mutated_key = clean.clone();
-    mutated_key.key[0] ^= 0x01;
+    let mut mk = *clean.key();
+    mk[0] ^= 0x01;
+    mutated_key.tamper_for_test(Some(mk), None);
     assert!(!mutated_key.verify_seal());
     assert!(!mutated_key.is_clean());
     assert_ne!(mutated_key.poison_diffusion_key(), [0u8; 32]);
 
-    // Attack C: Attacker copies clean.key into poisoned proof and zeroes accumulator.
     let mut spliced = poisoned.clone();
-    spliced.key = clean.key;
-    spliced.invariant_poison_accumulator = 0;
+    spliced.tamper_for_test(Some(*clean.key()), Some(0));
     assert!(!spliced.verify_seal());
     assert!(!spliced.is_clean());
     assert_ne!(spliced.poison_diffusion_key(), [0u8; 32]);
@@ -351,8 +462,20 @@ fn redteam_c2_proof_memory_tampering_breaks_seal_and_emits_poison() {
 fn redteam_c2_bound_execution_rejects_cross_context_and_cross_program_replay() {
     let (pa, pb) = precompiled_entitlement_policy_pair();
     let clean_in = [
-        1u64, 1, 0, 0x1111, 0x2222, 0x1111, 0x2222, 1_760_000_000, 1_760_000_900, 0xBEEF,
-        0x3333, 0x4444, 0x3333, 0x4444,
+        1u64,
+        1,
+        0,
+        0x1111,
+        0x2222,
+        0x1111,
+        0x2222,
+        1_760_000_000,
+        1_760_000_900,
+        0xBEEF,
+        0x3333,
+        0x4444,
+        0x3333,
+        0x4444,
     ];
     let ctx = ExecutionContext {
         challenge_nonce: 0x0123_4567_89AB_CDEF,
@@ -372,35 +495,64 @@ fn redteam_c2_bound_execution_rejects_cross_context_and_cross_program_replay() {
     assert!(single_proof.is_clean());
     assert_eq!(single_proof.program_digest(), pa_digest);
     assert_eq!(single_proof.context_digest(), ctx.digest());
-    assert_eq!(single_proof.poison_diffusion_key_bound(&pa_digest, &ctx), [0u8; 32]);
+    assert_eq!(
+        single_proof.poison_diffusion_key_bound(&pa_digest, &ctx),
+        [0u8; 32]
+    );
 
     assert!(dual_proof.is_clean());
     assert_eq!(dual_proof.program_digest(), dual_digest);
     assert_eq!(dual_proof.context_digest(), ctx.digest());
-    assert_eq!(dual_proof.poison_diffusion_key_bound(&dual_digest, &ctx), [0u8; 32]);
+    assert_eq!(
+        dual_proof.poison_diffusion_key_bound(&dual_digest, &ctx),
+        [0u8; 32]
+    );
 
-    // Cross-program replay must emit 256-bit poison entropy.
-    assert_ne!(single_proof.poison_diffusion_key_bound(&pb_digest, &ctx), [0u8; 32]);
-    assert_ne!(single_proof.poison_diffusion_key_bound(&dual_digest, &ctx), [0u8; 32]);
-    assert_ne!(dual_proof.poison_diffusion_key_bound(&pa_digest, &ctx), [0u8; 32]);
+    assert_ne!(
+        single_proof.poison_diffusion_key_bound(&pb_digest, &ctx),
+        [0u8; 32]
+    );
+    assert_ne!(
+        single_proof.poison_diffusion_key_bound(&dual_digest, &ctx),
+        [0u8; 32]
+    );
+    assert_ne!(
+        dual_proof.poison_diffusion_key_bound(&pa_digest, &ctx),
+        [0u8; 32]
+    );
 
-    // Cross-context replay (any single field altered) must emit poison entropy.
-    let wrong_nonce = ExecutionContext { challenge_nonce: ctx.challenge_nonce ^ 1, ..ctx };
-    let wrong_hwid = ExecutionContext { hwid_binding: b"hwid-machine-beta-02", ..ctx };
-    let wrong_policy = ExecutionContext { policy_digest: b"policy-v1-stale", ..ctx };
-    let wrong_flags = ExecutionContext { runtime_flags: ctx.runtime_flags ^ 1, ..ctx };
+    let wrong_nonce = ExecutionContext {
+        challenge_nonce: ctx.challenge_nonce ^ 1,
+        ..ctx
+    };
+    let wrong_hwid = ExecutionContext {
+        hwid_binding: b"hwid-machine-beta-02",
+        ..ctx
+    };
+    let wrong_policy = ExecutionContext {
+        policy_digest: b"policy-v1-stale",
+        ..ctx
+    };
+    let wrong_flags = ExecutionContext {
+        runtime_flags: ctx.runtime_flags ^ 1,
+        ..ctx
+    };
 
     for bad_ctx in [&wrong_nonce, &wrong_hwid, &wrong_policy, &wrong_flags] {
-        assert_ne!(single_proof.poison_diffusion_key_bound(&pa_digest, bad_ctx), [0u8; 32]);
-        assert_ne!(dual_proof.poison_diffusion_key_bound(&dual_digest, bad_ctx), [0u8; 32]);
+        assert_ne!(
+            single_proof.poison_diffusion_key_bound(&pa_digest, bad_ctx),
+            [0u8; 32]
+        );
+        assert_ne!(
+            dual_proof.poison_diffusion_key_bound(&dual_digest, bad_ctx),
+            [0u8; 32]
+        );
     }
 
-    // Distinct context also produces a distinct proof.key.
     let other_proof = vm.execute_bound(&pa, &clean_in, &wrong_nonce).unwrap();
     assert!(other_proof.is_clean());
-    assert_ne!(other_proof.key, single_proof.key);
+    assert_ne!(other_proof.key(), single_proof.key());
 
-    // VM-native branchless secret unmasking.
     let secret = [0xA5u8; 32];
     let recovered = dual_proof.unmask_secret(&secret, Some(&dual_digest), Some(&ctx));
     assert_eq!(*recovered, secret);
@@ -411,10 +563,15 @@ fn redteam_c2_bound_execution_rejects_cross_context_and_cross_program_replay() {
     let scrambled_prog = dual_proof.unmask_secret(&secret, Some(&pa_digest), Some(&ctx));
     assert_ne!(*scrambled_prog, secret);
 
-    let mut tampered = dual_proof.clone();
-    tampered.key[7] ^= 0x80;
-    let scrambled_tamper = tampered.unmask_secret(&secret, Some(&dual_digest), Some(&ctx));
-    assert_ne!(*scrambled_tamper, secret);
+    #[cfg(feature = "test-tamper")]
+    {
+        let mut tampered = dual_proof.clone();
+        let mut tk = *dual_proof.key();
+        tk[7] ^= 0x80;
+        tampered.tamper_for_test(Some(tk), None);
+        let scrambled_tamper = tampered.unmask_secret(&secret, Some(&dual_digest), Some(&ctx));
+        assert_ne!(*scrambled_tamper, secret);
+    }
 }
 
 #[test]
@@ -424,12 +581,20 @@ fn redteam_c3_empty_and_all_zero_inputs_always_fail_entitlement_policies() {
     let (pa, pb) = precompiled_entitlement_policy_pair();
     let zeros = [0u64; 14];
     let short_10 = [
-        1u64, 1, 0, 0x1111, 0x2222, 0x1111, 0x2222, 1_760_000_000, 1_760_000_900, 0x99,
+        1u64,
+        1,
+        0,
+        0x1111,
+        0x2222,
+        0x1111,
+        0x2222,
+        1_760_000_000,
+        1_760_000_900,
+        0x99,
     ];
 
     let mut vm = KiwiVm::new();
 
-    // Empty inputs MUST fail on all policies, even in legacy execute().
     for p in [
         vm.execute(&built, &[]).unwrap(),
         vm.execute(&pre, &[]).unwrap(),
@@ -439,7 +604,6 @@ fn redteam_c3_empty_and_all_zero_inputs_always_fail_entitlement_policies() {
         assert_ne!(p.poison_diffusion_key(), [0u8; 32]);
     }
 
-    // All-zero 14-slot inputs MUST fail via (pe_lo | pe_hi != 0) & (now >= 1) invariants.
     for p in [
         vm.execute(&built, &zeros).unwrap(),
         vm.execute(&pre, &zeros).unwrap(),
@@ -449,17 +613,14 @@ fn redteam_c3_empty_and_all_zero_inputs_always_fail_entitlement_policies() {
         assert_ne!(p.poison_diffusion_key(), [0u8; 32]);
     }
 
-    // Legacy 10-slot caller with valid non-zero PE/now remains backward-compatible on execute().
     let legacy_ok = vm.execute(&built, &short_10).unwrap();
     assert!(legacy_ok.is_clean());
 
-    // Strict mode (execute_bound) MUST poison on short 10-slot inputs (missing slots 10..13).
     let ctx = ExecutionContext::default();
     let strict_short = vm.execute_bound(&built, &short_10, &ctx).unwrap();
     assert!(!strict_short.is_clean());
     assert_ne!(strict_short.poison_diffusion_key(), [0u8; 32]);
 
-    // Verify entitlement_policy_ir public helper works cleanly too.
     let ir = entitlement_policy_ir(0xC300_3333);
     assert!(!ir.is_empty());
 }
@@ -468,39 +629,73 @@ fn redteam_c3_empty_and_all_zero_inputs_always_fail_entitlement_policies() {
 fn redteam_h4_control_flow_virtualization_alu_and_dead_paths_roundtrip() {
     use IrOp::*;
 
-    // Computes result = helper(n) where helper loops i=1..=n accumulating sum += i*3,
-    // then mixes via BitAnd, BitOr, Shr, MbaMul and verifies against expected input[1].
     const L_AFTER_HELPER: u32 = 1;
     const L_HELPER: u32 = 10;
     const L_LOOP: u32 = 11;
     const L_DONE: u32 = 12;
 
     let ir = [
-        LoadInput { dst: 0, slot: 0 }, // n
-        LoadInput { dst: 1, slot: 1 }, // expected final value
+        LoadInput { dst: 0, slot: 0 },
+        LoadInput { dst: 1, slot: 1 },
         Call { label: L_HELPER },
-        // Combine result (r2) using BitAnd, BitOr, Shr:
-        // ((r2 & 0xFF) | 0x100) >> 1
         LoadImm { dst: 6, imm: 0xFF },
         LoadImm { dst: 7, imm: 0x100 },
-        BitAnd { dst: 8, lhs: 2, rhs: 6 },
-        BitOr { dst: 8, lhs: 8, rhs: 7 },
-        Shr { dst: 8, src: 8, bits: 1 },
-        CmpEq { dst: 9, lhs: 8, rhs: 1 },
-        AssertNonZero { reg: 9, poison_tag: 0x7777_8889 },
+        BitAnd {
+            dst: 8,
+            lhs: 2,
+            rhs: 6,
+        },
+        BitOr {
+            dst: 8,
+            lhs: 8,
+            rhs: 7,
+        },
+        Shr {
+            dst: 8,
+            src: 8,
+            bits: 1,
+        },
+        CmpEq {
+            dst: 9,
+            lhs: 8,
+            rhs: 1,
+        },
+        AssertNonZero {
+            reg: 9,
+            poison_tag: 0x7777_8889,
+        },
         FoldTrace { reg: 8 },
-        Jmp { label: L_AFTER_HELPER },
-        // Subroutine: helper(r0 = n) -> r2 = sum_{i=1..=n} (i * 3)
+        Jmp {
+            label: L_AFTER_HELPER,
+        },
         Label(L_HELPER),
-        LoadImm { dst: 2, imm: 0 }, // acc = 0
-        LoadImm { dst: 3, imm: 1 }, // one = 1
-        LoadImm { dst: 4, imm: 3 }, // three = 3
+        LoadImm { dst: 2, imm: 0 },
+        LoadImm { dst: 3, imm: 1 },
+        LoadImm { dst: 4, imm: 3 },
         Label(L_LOOP),
-        Jz { cond: 0, label: L_DONE },
-        MbaMul { dst: 5, lhs: 0, rhs: 4 },
-        MbaAdd { dst: 2, lhs: 2, rhs: 5 },
-        MbaSub { dst: 0, lhs: 0, rhs: 3 },
-        Jnz { cond: 0, label: L_LOOP },
+        Jz {
+            cond: 0,
+            label: L_DONE,
+        },
+        MbaMul {
+            dst: 5,
+            lhs: 0,
+            rhs: 4,
+        },
+        MbaAdd {
+            dst: 2,
+            lhs: 2,
+            rhs: 5,
+        },
+        MbaSub {
+            dst: 0,
+            lhs: 0,
+            rhs: 3,
+        },
+        Jnz {
+            cond: 0,
+            label: L_LOOP,
+        },
         Label(L_DONE),
         Ret,
         Label(L_AFTER_HELPER),
@@ -513,8 +708,6 @@ fn redteam_h4_control_flow_virtualization_alu_and_dead_paths_roundtrip() {
     let prog_dead = compile_with_dead_paths(&ir, 0xCF00_0002, true);
     assert!(prog_dead.ciphertext.len() > prog_plain.ciphertext.len());
 
-    // For n = 5: sum(1..=5) * 3 = 15 * 3 = 45.
-    // ((45 & 0xFF) | 0x100) >> 1 = (45 | 256) >> 1 = 301 >> 1 = 150.
     let mut vm = KiwiVm::new();
     for prog in [&prog_plain, &prog_dead] {
         let ok = vm.execute(prog, &[5, 150]).unwrap();
@@ -523,18 +716,28 @@ fn redteam_h4_control_flow_virtualization_alu_and_dead_paths_roundtrip() {
 
         let bad = vm.execute(prog, &[5, 151]).unwrap();
         assert!(!bad.is_clean());
-        assert_ne!(bad.key, ok.key);
+        assert_ne!(bad.key(), ok.key());
     }
 
-    // Straight-line program with dead-path injection keeps exact exec_ops intact.
     let straight_dead = compile_with_dead_paths(
         &[
             LoadInput { dst: 0, slot: 0 },
             LoadImm { dst: 1, imm: 7 },
-            MbaMul { dst: 2, lhs: 0, rhs: 1 },
+            MbaMul {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            },
             LoadImm { dst: 3, imm: 42 },
-            CmpEq { dst: 4, lhs: 2, rhs: 3 },
-            AssertNonZero { reg: 4, poison_tag: 0xAA55 },
+            CmpEq {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            },
+            AssertNonZero {
+                reg: 4,
+                poison_tag: 0xAA55,
+            },
             FoldTrace { reg: 2 },
             FinalizeProof,
             Halt,
@@ -553,21 +756,14 @@ fn redteam_h4_call_stack_faults_and_trap_behave_strictly() {
     use IrOp::*;
     let mut vm = KiwiVm::new();
 
-    // Ret without Call -> StackFault
     let ret_underflow = compile(&[Ret, FinalizeProof, Halt], 0xCF10_0001);
     assert!(matches!(
         vm.execute(&ret_underflow, &[]),
         Err(VmError::StackFault)
     ));
 
-    // Recursive Call exceeding 16-slot call stack -> StackFault
     let rec_overflow = compile(
-        &[
-            Label(1),
-            Call { label: 1 },
-            FinalizeProof,
-            Halt,
-        ],
+        &[Label(1), Call { label: 1 }, FinalizeProof, Halt],
         0xCF10_0002,
     );
     assert!(matches!(
@@ -575,7 +771,6 @@ fn redteam_h4_call_stack_faults_and_trap_behave_strictly() {
         Err(VmError::StackFault)
     ));
 
-    // Explicit Trap halts without finalizing proof -> MissingProof
     let trap_prog = compile(&[Trap, FinalizeProof, Halt], 0xCF10_0003);
     assert!(matches!(
         vm.execute(&trap_prog, &[]),
@@ -588,15 +783,18 @@ fn redteam_m3_duplicate_finalize_trailing_ops_and_eof_without_halt_poison() {
     use IrOp::*;
     let mut vm = KiwiVm::new();
 
-    // Duplicate FinalizeProof
     let dup_fin = compile(
-        &[LoadImm { dst: 0, imm: 1 }, FinalizeProof, FinalizeProof, Halt],
+        &[
+            LoadImm { dst: 0, imm: 1 },
+            FinalizeProof,
+            FinalizeProof,
+            Halt,
+        ],
         0xF100_0001,
     );
     let p_dup = vm.execute(&dup_fin, &[]).unwrap();
     assert!(!p_dup.is_clean());
 
-    // Non-Halt op after FinalizeProof
     let trailing_op = compile(
         &[
             LoadImm { dst: 0, imm: 1 },
@@ -609,7 +807,6 @@ fn redteam_m3_duplicate_finalize_trailing_ops_and_eof_without_halt_poison() {
     let p_trail = vm.execute(&trailing_op, &[]).unwrap();
     assert!(!p_trail.is_clean());
 
-    // EOF without Halt
     let no_halt = compile(&[LoadImm { dst: 0, imm: 1 }, FinalizeProof], 0xF100_0003);
     let p_eof = vm.execute(&no_halt, &[]).unwrap();
     assert!(!p_eof.is_clean());
@@ -619,8 +816,20 @@ fn redteam_m3_duplicate_finalize_trailing_ops_and_eof_without_halt_poison() {
 fn redteam_h4_opt_in_cycle_budget_silently_poisons_when_exceeded() {
     let prog = build_entitlement_policy(0xC7C1_0001);
     let clean_in = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x42,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x42,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
     let mut strict_budget_vm = KiwiVm::with_config(VmConfig {
         max_cycles: Some(1),
@@ -699,15 +908,80 @@ fn v2_full_256bit_entitlement_policy_catches_upper_half_and_zero_digests() {
     let zero_hash = [0u8; 32];
 
     for bad in [
-        pack_entitlement_v2_inputs(2, 1, 0, &bad_text_hi, &text, &rdata, &rdata, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
-        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &bad_rdata_hi, &rdata, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
-        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &rdata, &rdata, &bad_struct_hi, &structural, 1_760_000_000, 1_760_000_900, 1),
-        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &zero_hash, &zero_hash, &structural, &structural, 1_760_000_000, 1_760_000_900, 1),
-        pack_entitlement_v2_inputs(2, 1, 0, &text, &text, &rdata, &rdata, &zero_hash, &zero_hash, 1_760_000_000, 1_760_000_900, 1),
+        pack_entitlement_v2_inputs(
+            2,
+            1,
+            0,
+            &bad_text_hi,
+            &text,
+            &rdata,
+            &rdata,
+            &structural,
+            &structural,
+            1_760_000_000,
+            1_760_000_900,
+            1,
+        ),
+        pack_entitlement_v2_inputs(
+            2,
+            1,
+            0,
+            &text,
+            &text,
+            &bad_rdata_hi,
+            &rdata,
+            &structural,
+            &structural,
+            1_760_000_000,
+            1_760_000_900,
+            1,
+        ),
+        pack_entitlement_v2_inputs(
+            2,
+            1,
+            0,
+            &text,
+            &text,
+            &rdata,
+            &rdata,
+            &bad_struct_hi,
+            &structural,
+            1_760_000_000,
+            1_760_000_900,
+            1,
+        ),
+        pack_entitlement_v2_inputs(
+            2,
+            1,
+            0,
+            &text,
+            &text,
+            &zero_hash,
+            &zero_hash,
+            &structural,
+            &structural,
+            1_760_000_000,
+            1_760_000_900,
+            1,
+        ),
+        pack_entitlement_v2_inputs(
+            2,
+            1,
+            0,
+            &text,
+            &text,
+            &rdata,
+            &rdata,
+            &zero_hash,
+            &zero_hash,
+            1_760_000_000,
+            1_760_000_900,
+            1,
+        ),
     ] {
         let p = vm.execute_dual_bound(&pa, &pb, &bad, &ctx).unwrap();
         assert!(!p.is_clean());
-        assert_ne!(p.key, ok_dual.key);
+        assert_ne!(p.key(), ok_dual.key());
     }
 }
 
@@ -715,8 +989,20 @@ fn v2_full_256bit_entitlement_policy_catches_upper_half_and_zero_digests() {
 fn derive_release_key_and_seal_unseal_bind_to_proof_and_redact_debug() {
     let (pa, pb) = precompiled_entitlement_policy_pair();
     let clean_in = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x99,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x99,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
     let mut bad_in = clean_in;
     bad_in[2] = 1;
@@ -750,10 +1036,12 @@ fn derive_release_key_and_seal_unseal_bind_to_proof_and_redact_debug() {
     let wrong_domain = clean.unseal_secret_with_proof(&sealed, b"other-domain", &dual_digest, &ctx);
     assert_ne!(*wrong_domain, secret);
 
-    let wrong_ctx_out = clean.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &wrong_ctx);
+    let wrong_ctx_out =
+        clean.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &wrong_ctx);
     assert_ne!(*wrong_ctx_out, secret);
 
-    let poisoned_out = poisoned.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &ctx);
+    let poisoned_out =
+        poisoned.unseal_secret_with_proof(&sealed, b"envelope-key", &dual_digest, &ctx);
     assert_ne!(*poisoned_out, secret);
 
     let c_ok = clean.challenge_commitment_bound(99, "node-1", &dual_digest, &ctx);
@@ -770,11 +1058,28 @@ fn try_compile_validates_ir_and_random_nonce_diverges() {
     assert_eq!(try_compile(&[], 1), Err(CompileError::EmptyProgram));
     assert_eq!(
         try_compile(&[LoadImm { dst: 16, imm: 1 }, FinalizeProof, Halt], 1),
-        Err(CompileError::InvalidRegister { op_index: 0, reg: 16 })
+        Err(CompileError::InvalidRegister {
+            op_index: 0,
+            reg: 16
+        })
     );
     assert_eq!(
-        try_compile(&[Rotl { dst: 0, src: 0, bits: 64 }, FinalizeProof, Halt], 1),
-        Err(CompileError::InvalidShift { op_index: 0, bits: 64 })
+        try_compile(
+            &[
+                Rotl {
+                    dst: 0,
+                    src: 0,
+                    bits: 64
+                },
+                FinalizeProof,
+                Halt
+            ],
+            1
+        ),
+        Err(CompileError::InvalidShift {
+            op_index: 0,
+            bits: 64
+        })
     );
     assert_eq!(
         try_compile(&[Label(1), LoadImm { dst: 0, imm: 1 }, Label(1), Halt], 1),
@@ -802,8 +1107,20 @@ fn try_compile_validates_ir_and_random_nonce_diverges() {
 fn vm_config_code_bounds_and_mac_recheck_interval() {
     let prog = build_entitlement_policy(0x8888_1234);
     let clean_in = [
-        1u64, 1, 0, 0xAAAA, 0xBBBB, 0xAAAA, 0xBBBB, 1_760_000_000, 1_760_000_900, 0x42,
-        0xCCCC, 0xDDDD, 0xCCCC, 0xDDDD,
+        1u64,
+        1,
+        0,
+        0xAAAA,
+        0xBBBB,
+        0xAAAA,
+        0xBBBB,
+        1_760_000_000,
+        1_760_000_900,
+        0x42,
+        0xCCCC,
+        0xDDDD,
+        0xCCCC,
+        0xDDDD,
     ];
 
     let mut recheck_vm = KiwiVm::with_config(VmConfig {
@@ -833,7 +1150,10 @@ fn multi_branch_finalize_proof_converges_cleanly_on_shared_exit_label() {
     let prog = compile(
         &[
             LoadInput { dst: 0, slot: 0 },
-            Jz { cond: 0, label: L_ALT },
+            Jz {
+                cond: 0,
+                label: L_ALT,
+            },
             LoadImm { dst: 1, imm: 100 },
             FoldTrace { reg: 1 },
             FinalizeProof,
@@ -852,5 +1172,5 @@ fn multi_branch_finalize_proof_converges_cleanly_on_shared_exit_label() {
     let p_b = vm.execute(&prog, &[0]).unwrap();
     assert!(p_a.is_clean(), "branch A should be clean");
     assert!(p_b.is_clean(), "branch B should be clean");
-    assert_ne!(p_a.key, p_b.key);
+    assert_ne!(p_a.key(), p_b.key());
 }

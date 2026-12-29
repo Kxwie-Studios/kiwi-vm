@@ -1,9 +1,9 @@
 use crate::compiler::{compile_with_dead_paths, CompiledProgram, IrOp};
 use crate::generated::{
     precompiled_policy_b_nonce, precompiled_policy_nonce, precompiled_policy_v2_b_nonce,
-    precompiled_policy_v2_nonce, vm_policy_tag_key, vm_trace_salt,
-    PRECOMPILED_POLICY_B_CIPHERTEXT, PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT,
-    PRECOMPILED_POLICY_MAC, PRECOMPILED_POLICY_V2_B_CIPHERTEXT, PRECOMPILED_POLICY_V2_B_MAC,
+    precompiled_policy_v2_nonce, vm_policy_tag_key, vm_trace_salt, PRECOMPILED_POLICY_B_CIPHERTEXT,
+    PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT, PRECOMPILED_POLICY_MAC,
+    PRECOMPILED_POLICY_V2_B_CIPHERTEXT, PRECOMPILED_POLICY_V2_B_MAC,
     PRECOMPILED_POLICY_V2_CIPHERTEXT, PRECOMPILED_POLICY_V2_MAC, VM_BUILD_ID,
 };
 use zeroize::Zeroize;
@@ -161,51 +161,178 @@ pub fn entitlement_policy_ir(stream_nonce: u64) -> Vec<IrOp> {
 
     vec![
         VerifySelf,
-        LoadInput { dst: 0, slot: SLOT_TIER_CODE },
-        LoadInput { dst: 1, slot: SLOT_REQUIRED_TIER },
-        LoadInput { dst: 2, slot: SLOT_DEBUG_MASK },
-        LoadInput { dst: 3, slot: SLOT_PE_HASH_LO },
-        LoadInput { dst: 4, slot: SLOT_PE_HASH_HI },
-        LoadInput { dst: 5, slot: SLOT_EXPECTED_PE_LO },
-        LoadInput { dst: 6, slot: SLOT_EXPECTED_PE_HI },
-        LoadInput { dst: 7, slot: SLOT_NOW_EPOCH },
-        LoadInput { dst: 8, slot: SLOT_TOKEN_EXP },
-        LoadInput { dst: 9, slot: SLOT_SESSION_NONCE },
+        LoadInput {
+            dst: 0,
+            slot: SLOT_TIER_CODE,
+        },
+        LoadInput {
+            dst: 1,
+            slot: SLOT_REQUIRED_TIER,
+        },
+        LoadInput {
+            dst: 2,
+            slot: SLOT_DEBUG_MASK,
+        },
+        LoadInput {
+            dst: 3,
+            slot: SLOT_PE_HASH_LO,
+        },
+        LoadInput {
+            dst: 4,
+            slot: SLOT_PE_HASH_HI,
+        },
+        LoadInput {
+            dst: 5,
+            slot: SLOT_EXPECTED_PE_LO,
+        },
+        LoadInput {
+            dst: 6,
+            slot: SLOT_EXPECTED_PE_HI,
+        },
+        LoadInput {
+            dst: 7,
+            slot: SLOT_NOW_EPOCH,
+        },
+        LoadInput {
+            dst: 8,
+            slot: SLOT_TOKEN_EXP,
+        },
+        LoadInput {
+            dst: 9,
+            slot: SLOT_SESSION_NONCE,
+        },
         Push { src: 9 },
         OpaqueGuard { reg: 3 },
-        BitOr { dst: 10, lhs: 3, rhs: 4 },
-        AssertNonZero { reg: 10, poison_tag: derive_tag(6) },
+        BitOr {
+            dst: 10,
+            lhs: 3,
+            rhs: 4,
+        },
+        AssertNonZero {
+            reg: 10,
+            poison_tag: derive_tag(6),
+        },
         LoadImm { dst: 11, imm: 1 },
-        CmpGe { dst: 12, lhs: 7, rhs: 11 },
-        AssertNonZero { reg: 12, poison_tag: derive_tag(7) },
-        CmpGe { dst: 10, lhs: 0, rhs: 1 },
-        AssertNonZero { reg: 10, poison_tag: derive_tag(1) },
-        AssertZero { reg: 2, poison_tag: derive_tag(2) },
-        CmpEq { dst: 11, lhs: 3, rhs: 5 },
-        CmpEq { dst: 12, lhs: 4, rhs: 6 },
-        MbaAdd { dst: 13, lhs: 11, rhs: 12 },
+        CmpGe {
+            dst: 12,
+            lhs: 7,
+            rhs: 11,
+        },
+        AssertNonZero {
+            reg: 12,
+            poison_tag: derive_tag(7),
+        },
+        CmpGe {
+            dst: 10,
+            lhs: 0,
+            rhs: 1,
+        },
+        AssertNonZero {
+            reg: 10,
+            poison_tag: derive_tag(1),
+        },
+        AssertZero {
+            reg: 2,
+            poison_tag: derive_tag(2),
+        },
+        CmpEq {
+            dst: 11,
+            lhs: 3,
+            rhs: 5,
+        },
+        CmpEq {
+            dst: 12,
+            lhs: 4,
+            rhs: 6,
+        },
+        MbaAdd {
+            dst: 13,
+            lhs: 11,
+            rhs: 12,
+        },
         LoadImm { dst: 14, imm: 2 },
-        CmpEq { dst: 15, lhs: 13, rhs: 14 },
-        AssertNonZero { reg: 15, poison_tag: derive_tag(3) },
-        CmpGe { dst: 11, lhs: 8, rhs: 7 },
-        AssertNonZero { reg: 11, poison_tag: derive_tag(4) },
-        LoadInput { dst: 5, slot: SLOT_RDATA_HASH_LO },
-        LoadInput { dst: 6, slot: SLOT_RDATA_HASH_HI },
-        LoadInput { dst: 10, slot: SLOT_EXPECTED_RDATA_LO },
-        LoadInput { dst: 11, slot: SLOT_EXPECTED_RDATA_HI },
-        CmpEq { dst: 12, lhs: 5, rhs: 10 },
-        CmpEq { dst: 13, lhs: 6, rhs: 11 },
-        MbaAdd { dst: 15, lhs: 12, rhs: 13 },
-        CmpEq { dst: 15, lhs: 15, rhs: 14 },
-        AssertNonZero { reg: 15, poison_tag: derive_tag(5) },
+        CmpEq {
+            dst: 15,
+            lhs: 13,
+            rhs: 14,
+        },
+        AssertNonZero {
+            reg: 15,
+            poison_tag: derive_tag(3),
+        },
+        CmpGe {
+            dst: 11,
+            lhs: 8,
+            rhs: 7,
+        },
+        AssertNonZero {
+            reg: 11,
+            poison_tag: derive_tag(4),
+        },
+        LoadInput {
+            dst: 5,
+            slot: SLOT_RDATA_HASH_LO,
+        },
+        LoadInput {
+            dst: 6,
+            slot: SLOT_RDATA_HASH_HI,
+        },
+        LoadInput {
+            dst: 10,
+            slot: SLOT_EXPECTED_RDATA_LO,
+        },
+        LoadInput {
+            dst: 11,
+            slot: SLOT_EXPECTED_RDATA_HI,
+        },
+        CmpEq {
+            dst: 12,
+            lhs: 5,
+            rhs: 10,
+        },
+        CmpEq {
+            dst: 13,
+            lhs: 6,
+            rhs: 11,
+        },
+        MbaAdd {
+            dst: 15,
+            lhs: 12,
+            rhs: 13,
+        },
+        CmpEq {
+            dst: 15,
+            lhs: 15,
+            rhs: 14,
+        },
+        AssertNonZero {
+            reg: 15,
+            poison_tag: derive_tag(5),
+        },
         FoldTrace { reg: 5 },
         FoldTrace { reg: 6 },
         Pop { dst: 14 },
-        MbaXor { dst: 12, lhs: 3, rhs: 14 },
-        Rotl { dst: 12, src: 12, bits: 17 },
+        MbaXor {
+            dst: 12,
+            lhs: 3,
+            rhs: 14,
+        },
+        Rotl {
+            dst: 12,
+            src: 12,
+            bits: 17,
+        },
         MixSbox { dst: 12, src: 12 },
-        MbaAdd { dst: 13, lhs: 12, rhs: 4 },
-        MbaXor { dst: 13, lhs: 13, rhs: 0 },
+        MbaAdd {
+            dst: 13,
+            lhs: 12,
+            rhs: 4,
+        },
+        MbaXor {
+            dst: 13,
+            lhs: 13,
+            rhs: 0,
+        },
         FoldTrace { reg: 12 },
         FoldTrace { reg: 13 },
         FoldTrace { reg: 14 },
@@ -221,22 +348,64 @@ pub fn entitlement_policy_v2_ir(stream_nonce: u64) -> Vec<IrOp> {
 
     let mut ops = vec![
         VerifySelf,
-        LoadInput { dst: 0, slot: V2_SLOT_TIER_CODE },
-        LoadInput { dst: 1, slot: V2_SLOT_REQUIRED_TIER },
-        LoadInput { dst: 2, slot: V2_SLOT_DEBUG_MASK },
-        LoadInput { dst: 7, slot: V2_SLOT_NOW_EPOCH },
-        LoadInput { dst: 8, slot: V2_SLOT_TOKEN_EXP },
-        LoadInput { dst: 9, slot: V2_SLOT_SESSION_NONCE },
+        LoadInput {
+            dst: 0,
+            slot: V2_SLOT_TIER_CODE,
+        },
+        LoadInput {
+            dst: 1,
+            slot: V2_SLOT_REQUIRED_TIER,
+        },
+        LoadInput {
+            dst: 2,
+            slot: V2_SLOT_DEBUG_MASK,
+        },
+        LoadInput {
+            dst: 7,
+            slot: V2_SLOT_NOW_EPOCH,
+        },
+        LoadInput {
+            dst: 8,
+            slot: V2_SLOT_TOKEN_EXP,
+        },
+        LoadInput {
+            dst: 9,
+            slot: V2_SLOT_SESSION_NONCE,
+        },
         Push { src: 9 },
         OpaqueGuard { reg: 7 },
         LoadImm { dst: 11, imm: 1 },
-        CmpGe { dst: 12, lhs: 7, rhs: 11 },
-        AssertNonZero { reg: 12, poison_tag: derive_tag(1) },
-        CmpGe { dst: 10, lhs: 0, rhs: 1 },
-        AssertNonZero { reg: 10, poison_tag: derive_tag(2) },
-        AssertZero { reg: 2, poison_tag: derive_tag(3) },
-        CmpGe { dst: 11, lhs: 8, rhs: 7 },
-        AssertNonZero { reg: 11, poison_tag: derive_tag(4) },
+        CmpGe {
+            dst: 12,
+            lhs: 7,
+            rhs: 11,
+        },
+        AssertNonZero {
+            reg: 12,
+            poison_tag: derive_tag(1),
+        },
+        CmpGe {
+            dst: 10,
+            lhs: 0,
+            rhs: 1,
+        },
+        AssertNonZero {
+            reg: 10,
+            poison_tag: derive_tag(2),
+        },
+        AssertZero {
+            reg: 2,
+            poison_tag: derive_tag(3),
+        },
+        CmpGe {
+            dst: 11,
+            lhs: 8,
+            rhs: 7,
+        },
+        AssertNonZero {
+            reg: 11,
+            poison_tag: derive_tag(4),
+        },
     ];
 
     for (base_a, base_e, tag_nz, tag_eq) in [
@@ -245,28 +414,102 @@ pub fn entitlement_policy_v2_ir(stream_nonce: u64) -> Vec<IrOp> {
         (V2_SLOT_STRUCT_W0, V2_SLOT_EXPECTED_STRUCT_W0, 9u64, 10u64),
     ] {
         ops.extend([
-            LoadInput { dst: 3, slot: base_a },
-            LoadInput { dst: 4, slot: base_a + 1 },
-            LoadInput { dst: 5, slot: base_a + 2 },
-            LoadInput { dst: 6, slot: base_a + 3 },
-            BitOr { dst: 10, lhs: 3, rhs: 4 },
-            BitOr { dst: 11, lhs: 5, rhs: 6 },
-            BitOr { dst: 10, lhs: 10, rhs: 11 },
-            AssertNonZero { reg: 10, poison_tag: derive_tag(tag_nz) },
-            LoadInput { dst: 10, slot: base_e },
-            LoadInput { dst: 11, slot: base_e + 1 },
-            LoadInput { dst: 12, slot: base_e + 2 },
-            LoadInput { dst: 13, slot: base_e + 3 },
-            CmpEq { dst: 10, lhs: 3, rhs: 10 },
-            CmpEq { dst: 11, lhs: 4, rhs: 11 },
-            CmpEq { dst: 12, lhs: 5, rhs: 12 },
-            CmpEq { dst: 13, lhs: 6, rhs: 13 },
-            MbaAdd { dst: 10, lhs: 10, rhs: 11 },
-            MbaAdd { dst: 12, lhs: 12, rhs: 13 },
-            MbaAdd { dst: 14, lhs: 10, rhs: 12 },
+            LoadInput {
+                dst: 3,
+                slot: base_a,
+            },
+            LoadInput {
+                dst: 4,
+                slot: base_a + 1,
+            },
+            LoadInput {
+                dst: 5,
+                slot: base_a + 2,
+            },
+            LoadInput {
+                dst: 6,
+                slot: base_a + 3,
+            },
+            BitOr {
+                dst: 10,
+                lhs: 3,
+                rhs: 4,
+            },
+            BitOr {
+                dst: 11,
+                lhs: 5,
+                rhs: 6,
+            },
+            BitOr {
+                dst: 10,
+                lhs: 10,
+                rhs: 11,
+            },
+            AssertNonZero {
+                reg: 10,
+                poison_tag: derive_tag(tag_nz),
+            },
+            LoadInput {
+                dst: 10,
+                slot: base_e,
+            },
+            LoadInput {
+                dst: 11,
+                slot: base_e + 1,
+            },
+            LoadInput {
+                dst: 12,
+                slot: base_e + 2,
+            },
+            LoadInput {
+                dst: 13,
+                slot: base_e + 3,
+            },
+            CmpEq {
+                dst: 10,
+                lhs: 3,
+                rhs: 10,
+            },
+            CmpEq {
+                dst: 11,
+                lhs: 4,
+                rhs: 11,
+            },
+            CmpEq {
+                dst: 12,
+                lhs: 5,
+                rhs: 12,
+            },
+            CmpEq {
+                dst: 13,
+                lhs: 6,
+                rhs: 13,
+            },
+            MbaAdd {
+                dst: 10,
+                lhs: 10,
+                rhs: 11,
+            },
+            MbaAdd {
+                dst: 12,
+                lhs: 12,
+                rhs: 13,
+            },
+            MbaAdd {
+                dst: 14,
+                lhs: 10,
+                rhs: 12,
+            },
             LoadImm { dst: 15, imm: 4 },
-            CmpEq { dst: 14, lhs: 14, rhs: 15 },
-            AssertNonZero { reg: 14, poison_tag: derive_tag(tag_eq) },
+            CmpEq {
+                dst: 14,
+                lhs: 14,
+                rhs: 15,
+            },
+            AssertNonZero {
+                reg: 14,
+                poison_tag: derive_tag(tag_eq),
+            },
             FoldTrace { reg: 3 },
             FoldTrace { reg: 4 },
             FoldTrace { reg: 5 },
@@ -276,13 +519,35 @@ pub fn entitlement_policy_v2_ir(stream_nonce: u64) -> Vec<IrOp> {
 
     ops.extend([
         Pop { dst: 14 },
-        LoadInput { dst: 3, slot: V2_SLOT_TEXT_W0 },
-        LoadInput { dst: 4, slot: V2_SLOT_STRUCT_W0 },
-        MbaXor { dst: 12, lhs: 3, rhs: 14 },
-        Rotl { dst: 12, src: 12, bits: 17 },
+        LoadInput {
+            dst: 3,
+            slot: V2_SLOT_TEXT_W0,
+        },
+        LoadInput {
+            dst: 4,
+            slot: V2_SLOT_STRUCT_W0,
+        },
+        MbaXor {
+            dst: 12,
+            lhs: 3,
+            rhs: 14,
+        },
+        Rotl {
+            dst: 12,
+            src: 12,
+            bits: 17,
+        },
         MixSbox { dst: 12, src: 12 },
-        MbaAdd { dst: 13, lhs: 12, rhs: 4 },
-        MbaXor { dst: 13, lhs: 13, rhs: 0 },
+        MbaAdd {
+            dst: 13,
+            lhs: 12,
+            rhs: 4,
+        },
+        MbaXor {
+            dst: 13,
+            lhs: 13,
+            rhs: 0,
+        },
         FoldTrace { reg: 12 },
         FoldTrace { reg: 13 },
         FoldTrace { reg: 14 },

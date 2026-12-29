@@ -41,8 +41,6 @@ pub(crate) fn mba_xor_alt(x: u64, y: u64) -> u64 {
 
 #[inline(never)]
 pub fn mba_mul(x: u64, y: u64) -> u64 {
-    // Blinded commutative-ring multiplication mod 2^64:
-    // (x + m) * (y + k) - m*y - k*x - m*k == x * y (mod 2^64)
     let x = core::hint::black_box(x);
     let y = core::hint::black_box(y);
     let m = vm_mba_mask_a();
@@ -61,7 +59,6 @@ pub fn mba_mul(x: u64, y: u64) -> u64 {
 
 #[inline(never)]
 pub(crate) fn mba_bit_and(x: u64, y: u64) -> u64 {
-    // (x | y) - (x ^ y) == x & y
     let x = core::hint::black_box(x);
     let y = core::hint::black_box(y);
     let b_or = core::hint::black_box(x | y);
@@ -72,7 +69,6 @@ pub(crate) fn mba_bit_and(x: u64, y: u64) -> u64 {
 
 #[inline(never)]
 pub(crate) fn mba_bit_or(x: u64, y: u64) -> u64 {
-    // (x ^ y) + (x & y) == x | y
     let x = core::hint::black_box(x);
     let y = core::hint::black_box(y);
     let b_xor = mba_xor(x, y);

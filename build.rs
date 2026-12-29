@@ -28,9 +28,6 @@ impl BuildRng {
             h.update(&[0u8]);
         }
 
-        // When neither secret nor explicit seed is provided, mix 256 bits of
-        // independent OS/process entropy (4x RandomState + SystemTime + PID +
-        // OUT_DIR + stack addresses).
         if secret.is_none() && parsed_seed.is_none() {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -134,7 +131,7 @@ impl QuadPoly {
         let a1_inv = mod_inv_u64(a1);
         let a2 = rng.next_even_nonzero_u64();
         let poly = Self { a0, a1, a1_inv, a2 };
-        // Build-time bijection self-check across edge values.
+
         for x in [
             0u64,
             1,
@@ -273,10 +270,7 @@ impl KeystreamSpec {
         label_id: u32,
     ) -> (u64, u64, u8) {
         let lid = (label_id as u64).wrapping_mul(reg_step_mul) ^ trace_salt;
-        let mut s0 = iv0
-            ^ stream_nonce.rotate_left(iv_rot0)
-            ^ block_pc.rotate_left(17)
-            ^ lid;
+        let mut s0 = iv0 ^ stream_nonce.rotate_left(iv_rot0) ^ block_pc.rotate_left(17) ^ lid;
         let mut s1 = iv1
             ^ stream_nonce.rotate_right(iv_rot1)
             ^ block_pc.wrapping_mul(reg_step_weyl)
@@ -412,11 +406,11 @@ fn emit_split_u64(out: &mut String, fn_name: &str, val: u64, rng: &mut BuildRng)
             let c = rng.next_u64();
             let r = rng.next_range(3, 61);
             let a = (val ^ c).rotate_left(r) ^ b;
-            out.push_str(&format!("const {upper}_S0: u64 = 0x{a:016X};\n"));
-            out.push_str(&format!("const {upper}_S1: u64 = 0x{b:016X};\n"));
-            out.push_str(&format!("const {upper}_S2: u64 = 0x{c:016X};\n"));
+            out.push_str(&format!("static {upper}_S0: u64 = 0x{a:016X};\n"));
+            out.push_str(&format!("static {upper}_S1: u64 = 0x{b:016X};\n"));
+            out.push_str(&format!("static {upper}_S2: u64 = 0x{c:016X};\n"));
             out.push_str(&format!(
-                "#[inline(always)]\npub fn {fn_name}() -> u64 {{\n\
+                "#[inline(never)]\npub fn {fn_name}() -> u64 {{\n\
                  \tlet s0 = unsafe {{ core::ptr::read_volatile(&{upper}_S0) }};\n\
                  \tlet s1 = unsafe {{ core::ptr::read_volatile(&{upper}_S1) }};\n\
                  \tlet s2 = unsafe {{ core::ptr::read_volatile(&{upper}_S2) }};\n\
@@ -430,11 +424,11 @@ fn emit_split_u64(out: &mut String, fn_name: &str, val: u64, rng: &mut BuildRng)
             let b = rng.next_u64();
             let c = rng.next_u64();
             let a = (val ^ b).wrapping_mul(m).wrapping_add(c);
-            out.push_str(&format!("const {upper}_S0: u64 = 0x{a:016X};\n"));
-            out.push_str(&format!("const {upper}_S1: u64 = 0x{b:016X};\n"));
-            out.push_str(&format!("const {upper}_S2: u64 = 0x{c:016X};\n"));
+            out.push_str(&format!("static {upper}_S0: u64 = 0x{a:016X};\n"));
+            out.push_str(&format!("static {upper}_S1: u64 = 0x{b:016X};\n"));
+            out.push_str(&format!("static {upper}_S2: u64 = 0x{c:016X};\n"));
             out.push_str(&format!(
-                "#[inline(always)]\npub fn {fn_name}() -> u64 {{\n\
+                "#[inline(never)]\npub fn {fn_name}() -> u64 {{\n\
                  \tlet s0 = unsafe {{ core::ptr::read_volatile(&{upper}_S0) }};\n\
                  \tlet s1 = unsafe {{ core::ptr::read_volatile(&{upper}_S1) }};\n\
                  \tlet s2 = unsafe {{ core::ptr::read_volatile(&{upper}_S2) }};\n\
@@ -447,11 +441,11 @@ fn emit_split_u64(out: &mut String, fn_name: &str, val: u64, rng: &mut BuildRng)
             let c = rng.next_u64();
             let r = rng.next_range(5, 59);
             let a = (val ^ c).rotate_right(r).wrapping_sub(b);
-            out.push_str(&format!("const {upper}_S0: u64 = 0x{a:016X};\n"));
-            out.push_str(&format!("const {upper}_S1: u64 = 0x{b:016X};\n"));
-            out.push_str(&format!("const {upper}_S2: u64 = 0x{c:016X};\n"));
+            out.push_str(&format!("static {upper}_S0: u64 = 0x{a:016X};\n"));
+            out.push_str(&format!("static {upper}_S1: u64 = 0x{b:016X};\n"));
+            out.push_str(&format!("static {upper}_S2: u64 = 0x{c:016X};\n"));
             out.push_str(&format!(
-                "#[inline(always)]\npub fn {fn_name}() -> u64 {{\n\
+                "#[inline(never)]\npub fn {fn_name}() -> u64 {{\n\
                  \tlet s0 = unsafe {{ core::ptr::read_volatile(&{upper}_S0) }};\n\
                  \tlet s1 = unsafe {{ core::ptr::read_volatile(&{upper}_S1) }};\n\
                  \tlet s2 = unsafe {{ core::ptr::read_volatile(&{upper}_S2) }};\n\
@@ -464,11 +458,11 @@ fn emit_split_u64(out: &mut String, fn_name: &str, val: u64, rng: &mut BuildRng)
             let c = rng.next_u64();
             let r = rng.next_range(7, 57);
             let a = (val.rotate_left(r).wrapping_add(b)) ^ c;
-            out.push_str(&format!("const {upper}_S0: u64 = 0x{a:016X};\n"));
-            out.push_str(&format!("const {upper}_S1: u64 = 0x{b:016X};\n"));
-            out.push_str(&format!("const {upper}_S2: u64 = 0x{c:016X};\n"));
+            out.push_str(&format!("static {upper}_S0: u64 = 0x{a:016X};\n"));
+            out.push_str(&format!("static {upper}_S1: u64 = 0x{b:016X};\n"));
+            out.push_str(&format!("static {upper}_S2: u64 = 0x{c:016X};\n"));
             out.push_str(&format!(
-                "#[inline(always)]\npub fn {fn_name}() -> u64 {{\n\
+                "#[inline(never)]\npub fn {fn_name}() -> u64 {{\n\
                  \tlet s0 = unsafe {{ core::ptr::read_volatile(&{upper}_S0) }};\n\
                  \tlet s1 = unsafe {{ core::ptr::read_volatile(&{upper}_S1) }};\n\
                  \tlet s2 = unsafe {{ core::ptr::read_volatile(&{upper}_S2) }};\n\
@@ -485,11 +479,11 @@ fn emit_split_u8(out: &mut String, fn_name: &str, val: u8, rng: &mut BuildRng) {
     let s2 = rng.next_u8();
     let rot = rng.next_range(1, 7);
     let s0 = val.rotate_left(rot).wrapping_add(s2) ^ s1;
-    out.push_str(&format!("const {upper}_S0: u8 = 0x{s0:02X};\n"));
-    out.push_str(&format!("const {upper}_S1: u8 = 0x{s1:02X};\n"));
-    out.push_str(&format!("const {upper}_S2: u8 = 0x{s2:02X};\n"));
+    out.push_str(&format!("static {upper}_S0: u8 = 0x{s0:02X};\n"));
+    out.push_str(&format!("static {upper}_S1: u8 = 0x{s1:02X};\n"));
+    out.push_str(&format!("static {upper}_S2: u8 = 0x{s2:02X};\n"));
     out.push_str(&format!(
-        "#[inline(always)]\npub fn {fn_name}() -> u8 {{\n\
+        "#[inline(never)]\npub fn {fn_name}() -> u8 {{\n\
          \tlet s0 = unsafe {{ core::ptr::read_volatile(&{upper}_S0) }};\n\
          \tlet s1 = unsafe {{ core::ptr::read_volatile(&{upper}_S1) }};\n\
          \tlet s2 = unsafe {{ core::ptr::read_volatile(&{upper}_S2) }};\n\
@@ -513,11 +507,11 @@ fn emit_masked_key32(out: &mut String, fn_name: &str, raw: &[u8; 32], rng: &mut 
         s0[i] = raw[i].rotate_left(rot).wrapping_add(step) ^ p1 ^ p2;
     }
     let upper = fn_name.to_ascii_uppercase();
-    out.push_str(&format!("const {upper}_S0: [u8; 32] = {s0:?};\n"));
-    out.push_str(&format!("const {upper}_S1: [u8; 32] = {s1:?};\n"));
-    out.push_str(&format!("const {upper}_S2: [u8; 32] = {s2:?};\n"));
+    out.push_str(&format!("static {upper}_S0: [u8; 32] = {s0:?};\n"));
+    out.push_str(&format!("static {upper}_S1: [u8; 32] = {s1:?};\n"));
+    out.push_str(&format!("static {upper}_S2: [u8; 32] = {s2:?};\n"));
     out.push_str(&format!(
-        "#[inline(always)]\npub fn {fn_name}() -> zeroize::Zeroizing<[u8; 32]> {{\n\
+        "#[inline(never)]\npub fn {fn_name}() -> zeroize::Zeroizing<[u8; 32]> {{\n\
          \tlet mut out = zeroize::Zeroizing::new([0u8; 32]);\n\
          \tfor i in 0..32 {{\n\
          \t\tlet a = unsafe {{ core::ptr::read_volatile(&{upper}_S0[i]) }};\n\
@@ -547,7 +541,7 @@ fn emit_masked_byte_table(out: &mut String, fn_name: &str, raw: &[u8], rng: &mut
         s0[i] = raw[i].rotate_left(rot).wrapping_add(step) ^ p1 ^ p2;
     }
     let upper = fn_name.to_ascii_uppercase();
-    out.push_str(&format!("const {upper}_S0: [u8; {n}] = [\n"));
+    out.push_str(&format!("static {upper}_S0: [u8; {n}] = [\n"));
     for chunk in s0.chunks(16) {
         out.push_str("    ");
         for b in chunk {
@@ -555,7 +549,7 @@ fn emit_masked_byte_table(out: &mut String, fn_name: &str, raw: &[u8], rng: &mut
         }
         out.push('\n');
     }
-    out.push_str(&format!("];\nconst {upper}_S1: [u8; {n}] = [\n"));
+    out.push_str(&format!("];\nstatic {upper}_S1: [u8; {n}] = [\n"));
     for chunk in s1.chunks(16) {
         out.push_str("    ");
         for b in chunk {
@@ -563,7 +557,7 @@ fn emit_masked_byte_table(out: &mut String, fn_name: &str, raw: &[u8], rng: &mut
         }
         out.push('\n');
     }
-    out.push_str(&format!("];\nconst {upper}_S2: [u8; {n}] = [\n"));
+    out.push_str(&format!("];\nstatic {upper}_S2: [u8; {n}] = [\n"));
     for chunk in s2.chunks(16) {
         out.push_str("    ");
         for b in chunk {
@@ -572,7 +566,7 @@ fn emit_masked_byte_table(out: &mut String, fn_name: &str, raw: &[u8], rng: &mut
         out.push('\n');
     }
     out.push_str(&format!(
-        "];\n#[inline(always)]\npub fn {fn_name}(idx: usize) -> u8 {{\n\
+        "];\npub fn {fn_name}(idx: usize) -> u8 {{\n\
          \tlet i = idx % {n};\n\
          \tlet a = unsafe {{ core::ptr::read_volatile(&{upper}_S0[i]) }};\n\
          \tlet b = unsafe {{ core::ptr::read_volatile(&{upper}_S1[i]) }};\n\
@@ -623,7 +617,7 @@ fn emit_quad_poly(out: &mut String, prefix: &str, poly: &QuadPoly, rng: &mut Bui
 
 fn emit_mba_add_body(variant: u8) -> &'static str {
     match variant {
-        // 5-term basis: (x & y) + (x | y) + (x ^ y) - (!x & y) - (x & !y) == x + y
+
         0 => {
             "\tlet b0 = core::hint::black_box(x & y);\n\
              \tlet b1 = core::hint::black_box(x | y);\n\
@@ -632,7 +626,7 @@ fn emit_mba_add_body(variant: u8) -> &'static str {
              \tlet b4 = core::hint::black_box(x & !y);\n\
              \tlet raw = b0.wrapping_add(b1).wrapping_add(b2).wrapping_sub(b3).wrapping_sub(b4);\n"
         }
-        // 5-term basis: 2*(x | y) - (x ^ y) + !(x ^ y) - !(x | y) - (x & y) == x + y
+
         1 => {
             "\tlet b0 = core::hint::black_box((x | y).wrapping_shl(1));\n\
              \tlet b1 = core::hint::black_box(x ^ y);\n\
@@ -641,7 +635,7 @@ fn emit_mba_add_body(variant: u8) -> &'static str {
              \tlet b4 = core::hint::black_box(x & y);\n\
              \tlet raw = b0.wrapping_sub(b1).wrapping_add(b2).wrapping_sub(b3).wrapping_sub(b4);\n"
         }
-        // 6-term basis: 3*(x & y) + (!x & y) + (x & !y) - (x | y) + !(x & y) - !(x | y) == x + y
+
         _ => {
             "\tlet b0 = core::hint::black_box((x & y).wrapping_mul(3));\n\
              \tlet b1 = core::hint::black_box(!x & y);\n\
@@ -656,7 +650,7 @@ fn emit_mba_add_body(variant: u8) -> &'static str {
 
 fn emit_mba_sub_body(variant: u8) -> &'static str {
     match variant {
-        // 5-term basis: 2*(x & !y) - (x ^ y) + !(x | y) + (x & y) - !(x ^ y) == x - y
+
         0 => {
             "\tlet b0 = core::hint::black_box((x & !y).wrapping_shl(1));\n\
              \tlet b1 = core::hint::black_box(x ^ y);\n\
@@ -665,7 +659,7 @@ fn emit_mba_sub_body(variant: u8) -> &'static str {
              \tlet b4 = core::hint::black_box(!(x ^ y));\n\
              \tlet raw = b0.wrapping_sub(b1).wrapping_add(b2).wrapping_add(b3).wrapping_sub(b4);\n"
         }
-        // 6-term basis: (x | y) - (!x & y) - (x & y) + (!y) - (!x) - (x & !y) == x - y
+
         1 => {
             "\tlet b0 = core::hint::black_box(x | y);\n\
              \tlet b1 = core::hint::black_box(!x & y);\n\
@@ -675,7 +669,7 @@ fn emit_mba_sub_body(variant: u8) -> &'static str {
              \tlet b5 = core::hint::black_box(x & !y);\n\
              \tlet raw = b0.wrapping_sub(b1).wrapping_sub(b2).wrapping_add(b3).wrapping_sub(b4).wrapping_sub(b5);\n"
         }
-        // 5-term basis: (x & !y) - (!x & y) + (x | y) - (x & y) - (x ^ y) == x - y
+
         _ => {
             "\tlet b0 = core::hint::black_box(x & !y);\n\
              \tlet b1 = core::hint::black_box(!x & y);\n\
@@ -689,7 +683,7 @@ fn emit_mba_sub_body(variant: u8) -> &'static str {
 
 fn emit_mba_xor_body(variant: u8) -> &'static str {
     match variant {
-        // 4-term basis: (x | y) - 2*(x & y) + !(x ^ y) - !(x | y) == x ^ y
+
         0 => {
             "\tlet b0 = core::hint::black_box(x | y);\n\
              \tlet b1 = core::hint::black_box((x & y).wrapping_shl(1));\n\
@@ -697,7 +691,7 @@ fn emit_mba_xor_body(variant: u8) -> &'static str {
              \tlet b3 = core::hint::black_box(!(x | y));\n\
              \tlet raw = b0.wrapping_sub(b1).wrapping_add(b2).wrapping_sub(b3);\n"
         }
-        // 6-term basis: (!x & y) + (x & !y) + !(x & y) - !(x | y) - (x | y) + (x & y) == x ^ y
+
         1 => {
             "\tlet b0 = core::hint::black_box(!x & y);\n\
              \tlet b1 = core::hint::black_box(x & !y);\n\
@@ -707,7 +701,7 @@ fn emit_mba_xor_body(variant: u8) -> &'static str {
              \tlet b5 = core::hint::black_box(x & y);\n\
              \tlet raw = b0.wrapping_add(b1).wrapping_add(b2).wrapping_sub(b3).wrapping_sub(b4).wrapping_add(b5);\n"
         }
-        // 5-term basis: (!x) + (!y) - !(x | y) - !(x ^ y) + (x & y) == x ^ y
+
         _ => {
             "\tlet b0 = core::hint::black_box(!x);\n\
              \tlet b1 = core::hint::black_box(!y);\n\
@@ -729,8 +723,6 @@ fn emit_mba_variants(out: &mut String, rng: &mut BuildRng) {
     let r2 = rng.next_range(7, 55);
     let r3 = rng.next_range(11, 51);
 
-    // Full 64-bit algebraic zero identity combining consecutive 4-products (div by 24 -> 0 mod 8),
-    // quadratic residue non-overlap mod 8, rotated XOR distributivity, and quadratic permutation roundtrip.
     out.push_str(&format!(
         "#[inline(never)]\npub fn vm_gen_nonlinear_zero(x: u64, y: u64) -> u64 {{\n\
          \tlet x = core::hint::black_box(x);\n\
@@ -840,8 +832,6 @@ fn build_shuffled_policy_ops(rng: &mut BuildRng) -> Vec<BuildIr> {
                 ops.push(BuildIr::AssertNonZero(11, tag_exp));
             }
             4 => {
-                // Non-zero invariants: (pe_lo | pe_hi) != 0 and now_epoch >= 1
-                // Prevents empty-input or all-zero input bypasses.
                 ops.push(BuildIr::BitOr(10, 3, 4));
                 ops.push(BuildIr::AssertNonZero(10, tag_pe_nz));
                 ops.push(BuildIr::LoadImm(11, 1));
@@ -907,35 +897,36 @@ fn build_shuffled_policy_v2_ops(rng: &mut BuildRng) -> Vec<BuildIr> {
     let mut check_order = [0u8, 1, 2, 3, 4, 5, 6];
     rng.shuffle(&mut check_order);
 
-    let emit_hash256_check = |ops: &mut Vec<BuildIr>, actual_base: u8, expected_base: u8, tag_nz: u64, tag_eq: u64| {
-        ops.push(BuildIr::LoadInput(3, actual_base));
-        ops.push(BuildIr::LoadInput(4, actual_base + 1));
-        ops.push(BuildIr::LoadInput(5, actual_base + 2));
-        ops.push(BuildIr::LoadInput(6, actual_base + 3));
-        ops.push(BuildIr::BitOr(10, 3, 4));
-        ops.push(BuildIr::BitOr(11, 5, 6));
-        ops.push(BuildIr::BitOr(10, 10, 11));
-        ops.push(BuildIr::AssertNonZero(10, tag_nz));
+    let emit_hash256_check =
+        |ops: &mut Vec<BuildIr>, actual_base: u8, expected_base: u8, tag_nz: u64, tag_eq: u64| {
+            ops.push(BuildIr::LoadInput(3, actual_base));
+            ops.push(BuildIr::LoadInput(4, actual_base + 1));
+            ops.push(BuildIr::LoadInput(5, actual_base + 2));
+            ops.push(BuildIr::LoadInput(6, actual_base + 3));
+            ops.push(BuildIr::BitOr(10, 3, 4));
+            ops.push(BuildIr::BitOr(11, 5, 6));
+            ops.push(BuildIr::BitOr(10, 10, 11));
+            ops.push(BuildIr::AssertNonZero(10, tag_nz));
 
-        ops.push(BuildIr::LoadInput(10, expected_base));
-        ops.push(BuildIr::LoadInput(11, expected_base + 1));
-        ops.push(BuildIr::LoadInput(12, expected_base + 2));
-        ops.push(BuildIr::LoadInput(13, expected_base + 3));
-        ops.push(BuildIr::CmpEq(10, 3, 10));
-        ops.push(BuildIr::CmpEq(11, 4, 11));
-        ops.push(BuildIr::CmpEq(12, 5, 12));
-        ops.push(BuildIr::CmpEq(13, 6, 13));
-        ops.push(BuildIr::MbaAdd(10, 10, 11));
-        ops.push(BuildIr::MbaAdd(12, 12, 13));
-        ops.push(BuildIr::MbaAdd(14, 10, 12));
-        ops.push(BuildIr::LoadImm(15, 4));
-        ops.push(BuildIr::CmpEq(14, 14, 15));
-        ops.push(BuildIr::AssertNonZero(14, tag_eq));
-        ops.push(BuildIr::FoldTrace(3));
-        ops.push(BuildIr::FoldTrace(4));
-        ops.push(BuildIr::FoldTrace(5));
-        ops.push(BuildIr::FoldTrace(6));
-    };
+            ops.push(BuildIr::LoadInput(10, expected_base));
+            ops.push(BuildIr::LoadInput(11, expected_base + 1));
+            ops.push(BuildIr::LoadInput(12, expected_base + 2));
+            ops.push(BuildIr::LoadInput(13, expected_base + 3));
+            ops.push(BuildIr::CmpEq(10, 3, 10));
+            ops.push(BuildIr::CmpEq(11, 4, 11));
+            ops.push(BuildIr::CmpEq(12, 5, 12));
+            ops.push(BuildIr::CmpEq(13, 6, 13));
+            ops.push(BuildIr::MbaAdd(10, 10, 11));
+            ops.push(BuildIr::MbaAdd(12, 12, 13));
+            ops.push(BuildIr::MbaAdd(14, 10, 12));
+            ops.push(BuildIr::LoadImm(15, 4));
+            ops.push(BuildIr::CmpEq(14, 14, 15));
+            ops.push(BuildIr::AssertNonZero(14, tag_eq));
+            ops.push(BuildIr::FoldTrace(3));
+            ops.push(BuildIr::FoldTrace(4));
+            ops.push(BuildIr::FoldTrace(5));
+            ops.push(BuildIr::FoldTrace(6));
+        };
 
     for check in check_order {
         match check {
@@ -1014,8 +1005,6 @@ fn main() {
     let parsed_seed = parse_build_seed();
     let mut rng = BuildRng::from_entropy(secret.as_deref(), parsed_seed);
 
-    // Derive VM_BUILD_ID as an independent one-way post-seed RNG output,
-    // guaranteed never to equal KIWI_VM_BUILD_SEED or blake3(secret)[0..8].
     let mut vm_build_id = rng.next_u64() | 1;
     if Some(vm_build_id) == parsed_seed {
         vm_build_id = rng.next_u64() | 1;
@@ -1028,44 +1017,44 @@ fn main() {
     rng.shuffle(&mut pool);
 
     let op_fn_names = [
-        "op_nop_noise",       // 0
-        "op_load_imm",        // 1
-        "op_load_input",      // 2
-        "op_mba_add",         // 3
-        "op_mba_sub",         // 4
-        "op_mba_xor",         // 5
-        "op_rotl",            // 6
-        "op_cmpeq",           // 7
-        "op_cmpge",           // 8
-        "op_fold_trace",      // 9
-        "op_assert_zero",     // 10
-        "op_assert_nonzero",  // 11
-        "op_select",          // 12
-        "op_mix_sbox",        // 13
-        "op_push",            // 14
-        "op_pop",             // 15
-        "op_verify_self",     // 16
-        "op_opaque_guard",    // 17
-        "op_finalize_proof",  // 18
-        "op_halt",            // 19
-        "op_mba_add_b",       // 20
-        "op_mba_xor_b",       // 21
-        "op_cmpeq_b",         // 22
-        "op_cmpge_b",         // 23
-        "op_assert_zero_b",   // 24
-        "op_assert_nonzero_b",// 25
-        "op_block_sync",      // 26
-        "op_jmp",             // 27
-        "op_jz",              // 28
-        "op_jnz",             // 29
-        "op_call",            // 30
-        "op_ret",             // 31
-        "op_mba_mul",         // 32
-        "op_bit_and",         // 33
-        "op_bit_or",          // 34
-        "op_shr",             // 35
-        "op_trap",            // 36
-        "op_opaque_skip",     // 37
+        "op_nop_noise",
+        "op_load_imm",
+        "op_load_input",
+        "op_mba_add",
+        "op_mba_sub",
+        "op_mba_xor",
+        "op_rotl",
+        "op_cmpeq",
+        "op_cmpge",
+        "op_fold_trace",
+        "op_assert_zero",
+        "op_assert_nonzero",
+        "op_select",
+        "op_mix_sbox",
+        "op_push",
+        "op_pop",
+        "op_verify_self",
+        "op_opaque_guard",
+        "op_finalize_proof",
+        "op_halt",
+        "op_mba_add_b",
+        "op_mba_xor_b",
+        "op_cmpeq_b",
+        "op_cmpge_b",
+        "op_assert_zero_b",
+        "op_assert_nonzero_b",
+        "op_block_sync",
+        "op_jmp",
+        "op_jz",
+        "op_jnz",
+        "op_call",
+        "op_ret",
+        "op_mba_mul",
+        "op_bit_and",
+        "op_bit_or",
+        "op_shr",
+        "op_trap",
+        "op_opaque_skip",
     ];
     let op_count = op_fn_names.len();
     let op_bytes: Vec<u8> = pool[..op_count].to_vec();
@@ -1152,275 +1141,276 @@ fn main() {
         (chaff & 0xF0) | lo
     };
 
-    let compile_build_policy =
-        |ops: &[BuildIr], nonce: u64, prefer_alt: bool, rng_ref: &mut BuildRng| -> (Vec<u8>, [u8; 32]) {
-            let mut plain = Vec::with_capacity(ops.len() * 24);
-            let mut emitted_non_nop: u64 = 0;
-            let mut label_pcs: BTreeMap<usize, u32> = BTreeMap::new();
-            let mut next_dead_label: u32 = 0xD000_0001;
+    let compile_build_policy = |ops: &[BuildIr],
+                                nonce: u64,
+                                prefer_alt: bool,
+                                rng_ref: &mut BuildRng|
+     -> (Vec<u8>, [u8; 32]) {
+        let mut plain = Vec::with_capacity(ops.len() * 24);
+        let mut emitted_non_nop: u64 = 0;
+        let mut label_pcs: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut next_dead_label: u32 = 0xD000_0001;
 
-            for (idx, &op) in ops.iter().enumerate() {
-                if !matches!(op, BuildIr::Halt | BuildIr::FinalizeProof)
-                    && (rng_ref.next_u64() & 3) == 0
-                {
-                    plain.push(op_nop);
-                    plain.extend_from_slice(&rng_ref.next_u64().to_le_bytes());
-                }
-                if idx > 0 && idx % 4 == 0 && !matches!(op, BuildIr::Halt) {
-                    plain.push(op_opaque);
-                    let r = (rng_ref.next_u64() & 0x0F) as u8;
-                    let pc = plain.len();
-                    plain.push(mask_reg_at(r, pc));
-                    emitted_non_nop += 1;
-                }
-                // Inject an opaque-predicate guarded dead path decoy block mid-policy.
-                if (idx == 8 || idx == 20) && !matches!(op, BuildIr::Halt | BuildIr::FinalizeProof) {
-                    let lid = next_dead_label;
-                    next_dead_label = next_dead_label.wrapping_add(1);
-                    let probe = (rng_ref.next_u64() & 0x0F) as u8;
-                    plain.push(op_opaque_skip);
-                    let rp = plain.len();
-                    plain.push(mask_reg_at(probe, rp));
-                    let fixup_pos = plain.len();
-                    plain.extend_from_slice(&[0u8; 4]);
-                    let lid_mask = (imm_xor_mask as u32) ^ (nonce as u32);
-                    plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
-                    emitted_non_nop += 1;
+        for (idx, &op) in ops.iter().enumerate() {
+            if !matches!(op, BuildIr::Halt | BuildIr::FinalizeProof)
+                && (rng_ref.next_u64() & 3) == 0
+            {
+                plain.push(op_nop);
+                plain.extend_from_slice(&rng_ref.next_u64().to_le_bytes());
+            }
+            if idx > 0 && idx % 4 == 0 && !matches!(op, BuildIr::Halt) {
+                plain.push(op_opaque);
+                let r = (rng_ref.next_u64() & 0x0F) as u8;
+                let pc = plain.len();
+                plain.push(mask_reg_at(r, pc));
+                emitted_non_nop += 1;
+            }
 
-                    // Decoy dead-path instructions (never executed unless attacker tampers).
-                    plain.push(op_assert_nz);
-                    let dp = plain.len();
-                    plain.push(mask_reg_at(probe, dp));
-                    let d_tag_pc = plain.len() as u64;
-                    let d_enc_tag = rng_ref.next_odd_u64()
+            if (idx == 8 || idx == 20) && !matches!(op, BuildIr::Halt | BuildIr::FinalizeProof) {
+                let lid = next_dead_label;
+                next_dead_label = next_dead_label.wrapping_add(1);
+                let probe = (rng_ref.next_u64() & 0x0F) as u8;
+                plain.push(op_opaque_skip);
+                let rp = plain.len();
+                plain.push(mask_reg_at(probe, rp));
+                let fixup_pos = plain.len();
+                plain.extend_from_slice(&[0u8; 4]);
+                let lid_mask = (imm_xor_mask as u32) ^ (nonce as u32);
+                plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
+                emitted_non_nop += 1;
+
+                plain.push(op_assert_nz);
+                let dp = plain.len();
+                plain.push(mask_reg_at(probe, dp));
+                let d_tag_pc = plain.len() as u64;
+                let d_enc_tag = rng_ref.next_odd_u64()
+                    ^ imm_xor_mask
+                    ^ nonce.rotate_left(imm_rot)
+                    ^ d_tag_pc.wrapping_mul(reg_step_mul);
+                plain.extend_from_slice(&d_enc_tag.to_le_bytes());
+                plain.push(op_trap);
+
+                plain.push(op_block_sync);
+                plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
+                let block_pc = plain.len();
+                label_pcs.insert(block_pc, lid);
+
+                let pc_mask = ((imm_xor_mask >> 32) as u32) ^ (nonce.rotate_left(13) as u32);
+                let encoded_pc = ((block_pc as u32) ^ pc_mask).to_le_bytes();
+                plain[fixup_pos..fixup_pos + 4].copy_from_slice(&encoded_pc);
+            }
+
+            let use_b = ((rng_ref.next_u64() & 1) == 1) ^ prefer_alt;
+            match op {
+                BuildIr::LoadImm(d, imm) => {
+                    plain.push(op_load_imm);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let imm_pc = plain.len() as u64;
+                    let s0 = rng_ref.next_u64();
+                    let s1 = imm.wrapping_sub(s0);
+                    let enc0 = s0
                         ^ imm_xor_mask
                         ^ nonce.rotate_left(imm_rot)
-                        ^ d_tag_pc.wrapping_mul(reg_step_mul);
-                    plain.extend_from_slice(&d_enc_tag.to_le_bytes());
-                    plain.push(op_trap);
-
-                    // Sync label immediately after decoy block.
-                    plain.push(op_block_sync);
-                    plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
-                    let block_pc = plain.len();
-                    label_pcs.insert(block_pc, lid);
-
-                    let pc_mask = ((imm_xor_mask >> 32) as u32) ^ (nonce.rotate_left(13) as u32);
-                    let encoded_pc = ((block_pc as u32) ^ pc_mask).to_le_bytes();
-                    plain[fixup_pos..fixup_pos + 4].copy_from_slice(&encoded_pc);
+                        ^ imm_pc.wrapping_mul(reg_step_mul);
+                    let enc1 = s1
+                        ^ mba_mask_a
+                        ^ nonce.rotate_right(imm_rot)
+                        ^ imm_pc.wrapping_mul(reg_step_weyl);
+                    plain.extend_from_slice(&enc0.to_le_bytes());
+                    plain.extend_from_slice(&enc1.to_le_bytes());
+                    emitted_non_nop += 1;
                 }
-
-                let use_b = ((rng_ref.next_u64() & 1) == 1) ^ prefer_alt;
-                match op {
-                    BuildIr::LoadImm(d, imm) => {
-                        plain.push(op_load_imm);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let imm_pc = plain.len() as u64;
-                        let s0 = rng_ref.next_u64();
-                        let s1 = imm.wrapping_sub(s0);
-                        let enc0 = s0
-                            ^ imm_xor_mask
-                            ^ nonce.rotate_left(imm_rot)
-                            ^ imm_pc.wrapping_mul(reg_step_mul);
-                        let enc1 = s1
-                            ^ mba_mask_a
-                            ^ nonce.rotate_right(imm_rot)
-                            ^ imm_pc.wrapping_mul(reg_step_weyl);
-                        plain.extend_from_slice(&enc0.to_le_bytes());
-                        plain.extend_from_slice(&enc1.to_le_bytes());
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::LoadInput(d, slot) => {
-                        plain.push(op_load_in);
-                        let pc = plain.len();
-                        plain.push(mask_reg_at(d, pc));
-                        let slot_pc = plain.len() as u8;
-                        let masked_slot = slot
-                            ^ slot_pc.wrapping_mul(reg_op_mask_salt)
-                            ^ (imm_xor_mask as u8);
-                        plain.push(masked_slot);
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::MbaAdd(d, l, r) => {
-                        plain.push(if use_b { op_mba_add_b } else { op_mba_add });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(l, p2));
-                        let p3 = plain.len();
-                        plain.push(mask_reg_at(r, p3));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::MbaXor(d, l, r) => {
-                        plain.push(if use_b { op_mba_xor_b } else { op_mba_xor });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(l, p2));
-                        let p3 = plain.len();
-                        plain.push(mask_reg_at(r, p3));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::BitOr(d, l, r) => {
-                        plain.push(op_bit_or);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(l, p2));
-                        let p3 = plain.len();
-                        plain.push(mask_reg_at(r, p3));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::Rotl(d, s, b) => {
-                        plain.push(op_rotl);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(s, p2));
-                        plain.push(b & 63);
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::CmpEq(d, l, r) => {
-                        plain.push(if use_b { op_cmpeq_b } else { op_cmpeq });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(l, p2));
-                        let p3 = plain.len();
-                        plain.push(mask_reg_at(r, p3));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::CmpGe(d, l, r) => {
-                        plain.push(if use_b { op_cmpge_b } else { op_cmpge });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(l, p2));
-                        let p3 = plain.len();
-                        plain.push(mask_reg_at(r, p3));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::FoldTrace(r) => {
-                        plain.push(op_fold);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(r, p1));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::AssertZero(r, tag) => {
-                        plain.push(if use_b { op_assert_z_b } else { op_assert_z });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(r, p1));
-                        let tag_pc = plain.len() as u64;
-                        let enc_tag = tag
-                            ^ imm_xor_mask
-                            ^ nonce.rotate_left(imm_rot)
-                            ^ tag_pc.wrapping_mul(reg_step_mul);
-                        plain.extend_from_slice(&enc_tag.to_le_bytes());
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::AssertNonZero(r, tag) => {
-                        plain.push(if use_b { op_assert_nz_b } else { op_assert_nz });
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(r, p1));
-                        let tag_pc = plain.len() as u64;
-                        let enc_tag = tag
-                            ^ imm_xor_mask
-                            ^ nonce.rotate_left(imm_rot)
-                            ^ tag_pc.wrapping_mul(reg_step_mul);
-                        plain.extend_from_slice(&enc_tag.to_le_bytes());
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::MixSbox(d, s) => {
-                        plain.push(op_mix_sbox);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        let p2 = plain.len();
-                        plain.push(mask_reg_at(s, p2));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::Push(s) => {
-                        plain.push(op_push);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(s, p1));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::Pop(d) => {
-                        plain.push(op_pop);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(d, p1));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::VerifySelf => {
-                        plain.push(op_verify_self);
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::OpaqueGuard(r) => {
-                        plain.push(op_opaque);
-                        let p1 = plain.len();
-                        plain.push(mask_reg_at(r, p1));
-                        emitted_non_nop += 1;
-                    }
-                    BuildIr::FinalizeProof => {
-                        emitted_non_nop += 1;
-                        plain.push(op_finalize);
-                        let mode_pc = plain.len() as u8;
-                        plain.push(mode_pc.wrapping_mul(reg_op_mask_salt));
-                        let exp_pc = plain.len() as u64;
-                        let enc_exp = emitted_non_nop
-                            ^ imm_xor_mask
-                            ^ nonce.rotate_right(imm_rot)
-                            ^ exp_pc.wrapping_mul(reg_step_weyl);
-                        plain.extend_from_slice(&enc_exp.to_le_bytes());
-                    }
-                    BuildIr::Halt => {
-                        plain.push(op_halt);
-                    }
+                BuildIr::LoadInput(d, slot) => {
+                    plain.push(op_load_in);
+                    let pc = plain.len();
+                    plain.push(mask_reg_at(d, pc));
+                    let slot_pc = plain.len() as u8;
+                    let masked_slot =
+                        slot ^ slot_pc.wrapping_mul(reg_op_mask_salt) ^ (imm_xor_mask as u8);
+                    plain.push(masked_slot);
+                    emitted_non_nop += 1;
+                }
+                BuildIr::MbaAdd(d, l, r) => {
+                    plain.push(if use_b { op_mba_add_b } else { op_mba_add });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(l, p2));
+                    let p3 = plain.len();
+                    plain.push(mask_reg_at(r, p3));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::MbaXor(d, l, r) => {
+                    plain.push(if use_b { op_mba_xor_b } else { op_mba_xor });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(l, p2));
+                    let p3 = plain.len();
+                    plain.push(mask_reg_at(r, p3));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::BitOr(d, l, r) => {
+                    plain.push(op_bit_or);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(l, p2));
+                    let p3 = plain.len();
+                    plain.push(mask_reg_at(r, p3));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::Rotl(d, s, b) => {
+                    plain.push(op_rotl);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(s, p2));
+                    plain.push(b & 63);
+                    emitted_non_nop += 1;
+                }
+                BuildIr::CmpEq(d, l, r) => {
+                    plain.push(if use_b { op_cmpeq_b } else { op_cmpeq });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(l, p2));
+                    let p3 = plain.len();
+                    plain.push(mask_reg_at(r, p3));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::CmpGe(d, l, r) => {
+                    plain.push(if use_b { op_cmpge_b } else { op_cmpge });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(l, p2));
+                    let p3 = plain.len();
+                    plain.push(mask_reg_at(r, p3));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::FoldTrace(r) => {
+                    plain.push(op_fold);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(r, p1));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::AssertZero(r, tag) => {
+                    plain.push(if use_b { op_assert_z_b } else { op_assert_z });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(r, p1));
+                    let tag_pc = plain.len() as u64;
+                    let enc_tag = tag
+                        ^ imm_xor_mask
+                        ^ nonce.rotate_left(imm_rot)
+                        ^ tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    emitted_non_nop += 1;
+                }
+                BuildIr::AssertNonZero(r, tag) => {
+                    plain.push(if use_b { op_assert_nz_b } else { op_assert_nz });
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(r, p1));
+                    let tag_pc = plain.len() as u64;
+                    let enc_tag = tag
+                        ^ imm_xor_mask
+                        ^ nonce.rotate_left(imm_rot)
+                        ^ tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    emitted_non_nop += 1;
+                }
+                BuildIr::MixSbox(d, s) => {
+                    plain.push(op_mix_sbox);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    let p2 = plain.len();
+                    plain.push(mask_reg_at(s, p2));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::Push(s) => {
+                    plain.push(op_push);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(s, p1));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::Pop(d) => {
+                    plain.push(op_pop);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(d, p1));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::VerifySelf => {
+                    plain.push(op_verify_self);
+                    emitted_non_nop += 1;
+                }
+                BuildIr::OpaqueGuard(r) => {
+                    plain.push(op_opaque);
+                    let p1 = plain.len();
+                    plain.push(mask_reg_at(r, p1));
+                    emitted_non_nop += 1;
+                }
+                BuildIr::FinalizeProof => {
+                    emitted_non_nop += 1;
+                    plain.push(op_finalize);
+                    let mode_pc = plain.len() as u8;
+                    plain.push(mode_pc.wrapping_mul(reg_op_mask_salt));
+                    let exp_pc = plain.len() as u64;
+                    let enc_exp = emitted_non_nop
+                        ^ imm_xor_mask
+                        ^ nonce.rotate_right(imm_rot)
+                        ^ exp_pc.wrapping_mul(reg_step_weyl);
+                    plain.extend_from_slice(&enc_exp.to_le_bytes());
+                }
+                BuildIr::Halt => {
+                    plain.push(op_halt);
                 }
             }
+        }
 
-            let mut ks_s0 = keystream_iv0 ^ nonce.rotate_left(iv_rot0);
-            let mut ks_s1 = keystream_iv1 ^ nonce.rotate_right(iv_rot1);
-            let mut prev_cipher = (vm_build_id & 0xFF) as u8;
-            let mut ct = Vec::with_capacity(plain.len());
-            for (pc, &p) in plain.iter().enumerate() {
-                if let Some(&lid) = label_pcs.get(&pc) {
-                    let (ns0, ns1, np) = keystream_spec.reseed_block(
-                        keystream_iv0,
-                        keystream_iv1,
-                        iv_rot0,
-                        iv_rot1,
-                        reg_step_mul,
-                        reg_step_weyl,
-                        trace_salt,
-                        nonce,
-                        pc as u64,
-                        lid,
-                    );
-                    ks_s0 = ns0;
-                    ks_s1 = ns1;
-                    prev_cipher = np;
-                }
-                let ks = keystream_spec.advance(&mut ks_s0, &mut ks_s1, pc as u64, prev_cipher);
-                let c = p ^ ks;
-                ct.push(c);
-                prev_cipher = c;
+        let mut ks_s0 = keystream_iv0 ^ nonce.rotate_left(iv_rot0);
+        let mut ks_s1 = keystream_iv1 ^ nonce.rotate_right(iv_rot1);
+        let mut prev_cipher = (vm_build_id & 0xFF) as u8;
+        let mut ct = Vec::with_capacity(plain.len());
+        for (pc, &p) in plain.iter().enumerate() {
+            if let Some(&lid) = label_pcs.get(&pc) {
+                let (ns0, ns1, np) = keystream_spec.reseed_block(
+                    keystream_iv0,
+                    keystream_iv1,
+                    iv_rot0,
+                    iv_rot1,
+                    reg_step_mul,
+                    reg_step_weyl,
+                    trace_salt,
+                    nonce,
+                    pc as u64,
+                    lid,
+                );
+                ks_s0 = ns0;
+                ks_s1 = ns1;
+                prev_cipher = np;
             }
+            let ks = keystream_spec.advance(&mut ks_s0, &mut ks_s1, pc as u64, prev_cipher);
+            let c = p ^ ks;
+            ct.push(c);
+            prev_cipher = c;
+        }
 
-            let mut mac_hasher = blake3::Hasher::new_keyed(&mac_key);
-            mac_hasher.update(&vm_build_id.to_le_bytes());
-            mac_hasher.update(&nonce.to_le_bytes());
-            mac_hasher.update(&(ct.len() as u64).to_le_bytes());
-            mac_hasher.update(&ct);
-            let mac = *mac_hasher.finalize().as_bytes();
-            (ct, mac)
-        };
+        let mut mac_hasher = blake3::Hasher::new_keyed(&mac_key);
+        mac_hasher.update(&vm_build_id.to_le_bytes());
+        mac_hasher.update(&nonce.to_le_bytes());
+        mac_hasher.update(&(ct.len() as u64).to_le_bytes());
+        mac_hasher.update(&ct);
+        let mac = *mac_hasher.finalize().as_bytes();
+        (ct, mac)
+    };
 
     let policy_ops_a = build_shuffled_policy_ops(&mut rng);
     let policy_ops_b = build_shuffled_policy_ops(&mut rng);
     let policy_nonce = rng.next_odd_u64();
     let policy_nonce_b = rng.next_odd_u64();
-    let (policy_ct, policy_mac) = compile_build_policy(&policy_ops_a, policy_nonce, false, &mut rng);
+    let (policy_ct, policy_mac) =
+        compile_build_policy(&policy_ops_a, policy_nonce, false, &mut rng);
     let (policy_ct_b, policy_mac_b) =
         compile_build_policy(&policy_ops_b, policy_nonce_b, true, &mut rng);
 
@@ -1437,15 +1427,21 @@ fn main() {
     rng.shuffle(&mut dispatch_order);
 
     let mut out = String::new();
-    out.push_str(&format!("pub const VM_BUILD_ID: u64 = 0x{vm_build_id:016X};\n"));
+    out.push_str(&format!(
+        "pub const VM_BUILD_ID: u64 = 0x{vm_build_id:016X};\n"
+    ));
     out.push_str(&format!("pub const VM_OP_COUNT: usize = {op_count};\n"));
-    out.push_str(&format!("pub const VM_REG_STEP_ROT: u32 = {reg_step_rot};\n"));
+    out.push_str(&format!(
+        "pub const VM_REG_STEP_ROT: u32 = {reg_step_rot};\n"
+    ));
     out.push_str(&format!("pub const VM_IMM_ROT: u32 = {imm_rot};\n"));
     out.push_str(&format!("pub const VM_IV_ROT: u32 = {iv_rot0};\n"));
     out.push_str(&format!("pub const VM_IV_ROT1: u32 = {iv_rot1};\n\n"));
 
     emit_split_u64(&mut out, "vm_ptr_mask_u64", ptr_mask, &mut rng);
-    out.push_str("#[inline(always)]\npub fn vm_ptr_mask() -> usize { vm_ptr_mask_u64() as usize }\n");
+    out.push_str(
+        "#[inline(always)]\npub fn vm_ptr_mask() -> usize { vm_ptr_mask_u64() as usize }\n",
+    );
     emit_split_u64(&mut out, "vm_slot_salt_mul_u64", slot_salt_mul, &mut rng);
     out.push_str("#[inline(always)]\npub fn vm_slot_salt_mul() -> usize { vm_slot_salt_mul_u64() as usize }\n");
     emit_split_u8(&mut out, "vm_dispatch_xor", dispatch_xor, &mut rng);
@@ -1466,9 +1462,24 @@ fn main() {
     emit_split_u64(&mut out, "vm_compile_rng_m1", compile_rng_m1, &mut rng);
     emit_split_u64(&mut out, "vm_compile_rng_m2", compile_rng_m2, &mut rng);
     emit_split_u64(&mut out, "precompiled_policy_nonce", policy_nonce, &mut rng);
-    emit_split_u64(&mut out, "precompiled_policy_b_nonce", policy_nonce_b, &mut rng);
-    emit_split_u64(&mut out, "precompiled_policy_v2_nonce", policy_v2_nonce, &mut rng);
-    emit_split_u64(&mut out, "precompiled_policy_v2_b_nonce", policy_v2_nonce_b, &mut rng);
+    emit_split_u64(
+        &mut out,
+        "precompiled_policy_b_nonce",
+        policy_nonce_b,
+        &mut rng,
+    );
+    emit_split_u64(
+        &mut out,
+        "precompiled_policy_v2_nonce",
+        policy_v2_nonce,
+        &mut rng,
+    );
+    emit_split_u64(
+        &mut out,
+        "precompiled_policy_v2_b_nonce",
+        policy_v2_nonce_b,
+        &mut rng,
+    );
     out.push('\n');
 
     emit_quad_poly(&mut out, "vm_poly", &poly1, &mut rng);
@@ -1502,7 +1513,12 @@ fn main() {
     }
     out.push('\n');
 
-    emit_masked_byte_table(&mut out, "vm_dispatch_init_order_u8", &dispatch_order, &mut rng);
+    emit_masked_byte_table(
+        &mut out,
+        "vm_dispatch_init_order_u8",
+        &dispatch_order,
+        &mut rng,
+    );
     out.push_str(
         "#[inline(always)]\npub fn vm_dispatch_init_order(idx: usize) -> usize { vm_dispatch_init_order_u8(idx) as usize }\n\n",
     );
@@ -1590,7 +1606,9 @@ fn main() {
     out.push_str("];\n");
 
     let decoy_len = 48 + (rng.next_u8() as usize % 80);
-    out.push_str(&format!("\n#[used]\npub static VM_BUILD_NONCE: [u8; {decoy_len}] = ["));
+    out.push_str(&format!(
+        "\n#[used]\npub static VM_BUILD_NONCE: [u8; {decoy_len}] = ["
+    ));
     for _ in 0..decoy_len {
         out.push_str(&format!("0x{:02X}, ", rng.next_u8()));
     }

@@ -1,6 +1,6 @@
 [package]
 name = "kiwi-vm"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 rust-version = "1.80"
 authors = ["Lukas Seidl <lukas.seidl1304@icloud.com>"]
@@ -9,6 +9,10 @@ description = "Indirect-threaded polymorphic bytecode virtual machine with priva
 repository = "https://github.com/Kxwie-Studios/kiwi-vm"
 keywords = ["vm", "obfuscation", "mba", "security", "bytecode"]
 categories = ["cryptography", "development-tools"]
+
+[features]
+default = []
+test-tamper = []
 
 [dependencies]
 blake3 = { version = "1.5", features = ["zeroize"] }

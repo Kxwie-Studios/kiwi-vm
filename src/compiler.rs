@@ -158,10 +158,15 @@ fn validate_ops(ops: &[IrOp]) -> Result<BTreeMap<u32, usize>, CompileError> {
 
     for (idx, &op) in ops.iter().enumerate() {
         match op {
-            IrOp::NopNoise(_) | IrOp::VerifySelf | IrOp::FinalizeProof | IrOp::Halt | IrOp::Ret | IrOp::Trap => {}
-            IrOp::LoadImm { dst, .. }
-            | IrOp::LoadInput { dst, .. }
-            | IrOp::Pop { dst } => check_reg(idx, dst)?,
+            IrOp::NopNoise(_)
+            | IrOp::VerifySelf
+            | IrOp::FinalizeProof
+            | IrOp::Halt
+            | IrOp::Ret
+            | IrOp::Trap => {}
+            IrOp::LoadImm { dst, .. } | IrOp::LoadInput { dst, .. } | IrOp::Pop { dst } => {
+                check_reg(idx, dst)?
+            }
             IrOp::FoldTrace { reg }
             | IrOp::AssertZero { reg, .. }
             | IrOp::AssertNonZero { reg, .. }
@@ -175,7 +180,10 @@ fn validate_ops(ops: &[IrOp]) -> Result<BTreeMap<u32, usize>, CompileError> {
                 check_reg(idx, dst)?;
                 check_reg(idx, src)?;
                 if bits >= 64 {
-                    return Err(CompileError::InvalidShift { op_index: idx, bits });
+                    return Err(CompileError::InvalidShift {
+                        op_index: idx,
+                        bits,
+                    });
                 }
             }
             IrOp::MbaAdd { dst, lhs, rhs }
@@ -242,7 +250,10 @@ fn compute_subroutine_min_cost(
         if matches!(ops[u], IrOp::Ret) {
             return Some(d);
         }
-        let relax = |v: usize, extra: u64, dist: &mut [u64], heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
+        let relax = |v: usize,
+                     extra: u64,
+                     dist: &mut [u64],
+                     heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
             let nd = d.saturating_add(extra).saturating_add(node_cost[v]);
             if nd < dist[v] {
                 dist[v] = nd;
@@ -289,9 +300,9 @@ fn compute_cfv_min_steps(
     for &op in ops {
         if let IrOp::Call { label } = op {
             if let Some(&t) = label_to_ir_idx.get(&label) {
-                sub_cache
-                    .entry(t)
-                    .or_insert_with(|| compute_subroutine_min_cost(t, ops, label_to_ir_idx, node_cost));
+                sub_cache.entry(t).or_insert_with(|| {
+                    compute_subroutine_min_cost(t, ops, label_to_ir_idx, node_cost)
+                });
             }
         }
     }
@@ -305,7 +316,10 @@ fn compute_cfv_min_steps(
         if d > dist[u] {
             continue;
         }
-        let relax = |v: usize, extra: u64, dist: &mut [u64], heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
+        let relax = |v: usize,
+                     extra: u64,
+                     dist: &mut [u64],
+                     heap: &mut BinaryHeap<Reverse<(u64, usize)>>| {
             let nd = d.saturating_add(extra).saturating_add(node_cost[v]);
             if nd < dist[v] {
                 dist[v] = nd;
@@ -444,7 +458,10 @@ pub fn try_compile_with_dead_paths(
 
     for (idx, &op) in ops.iter().enumerate() {
         let allow_inject = !seen_finalize
-            && !matches!(op, IrOp::Halt | IrOp::FinalizeProof | IrOp::Label(_) | IrOp::Ret);
+            && !matches!(
+                op,
+                IrOp::Halt | IrOp::FinalizeProof | IrOp::Label(_) | IrOp::Ret
+            );
 
         if allow_inject && (rng.next() & 3) == 0 {
             plain.push(op_nop_noise());
