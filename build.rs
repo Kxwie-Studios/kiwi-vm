@@ -269,113 +269,107 @@ impl BijectionSpec {
 }
 
 struct DisguisedTwinPredSpec {
-    a0: u64,
-    a1: u64,
-    a2: u64,
-    a3: u64,
-    b0_blinded: u64,
-    b1: u64,
-    b2: u64,
-    b3: u64,
-    out_k: u64,
-    sbox_a: [u8; 16],
-    sbox_b: [u8; 16],
-    ma: u8,
-    mb: u8,
+    sbox_s0: [u8; 256],
+    sbox_s1: [u8; 256],
+    sbox_t1: [u8; 256],
+    m1: u64,
+    k1: u64,
+    sh1: u32,
+    m2: u64,
+    k2: u64,
+    sh2: u32,
+    out_mask: u64,
 }
 
 impl DisguisedTwinPredSpec {
     fn random(rng: &mut BuildRng) -> Self {
-        let a0 = rng.next_u64();
-        let a1 = rng.next_odd_u64();
-        let a2 = (rng.next_u64() & !1u64) | 2u64;
-        let a3 = rng.next_mult4_nonzero_u64();
-        let d = rng.next_odd_u64();
-        let d2 = d.wrapping_mul(d);
-        let d3 = d2.wrapping_mul(d);
-        let b0 = a0
-            .wrapping_add(a1.wrapping_mul(d))
-            .wrapping_add(a2.wrapping_mul(d2))
-            .wrapping_add(a3.wrapping_mul(d3));
-        let b1 = a1
-            .wrapping_add(2u64.wrapping_mul(a2).wrapping_mul(d))
-            .wrapping_add(3u64.wrapping_mul(a3).wrapping_mul(d2));
-        let b2 = a2.wrapping_add(3u64.wrapping_mul(a3).wrapping_mul(d));
-        let b3 = a3;
-        let out_k = rng.next_odd_u64();
-        let b0_blinded = b0.wrapping_add(out_k);
-
-        let mut base = [0u8; 16];
-        for (i, slot) in base.iter_mut().enumerate() {
+        let mut perm = [0u8; 256];
+        for (i, slot) in perm.iter_mut().enumerate() {
             *slot = i as u8;
         }
-        rng.shuffle(&mut base);
-        let shift = 1 + ((rng.next_u64() % 15) as usize);
-        let ma = rng.next_u8() | 1;
-        let mb = rng.next_u8() | 1;
-        let mut sbox_a = [0u8; 16];
-        let mut sbox_b = [0u8; 16];
-        for (i, (sa, sb)) in sbox_a.iter_mut().zip(sbox_b.iter_mut()).enumerate() {
-            *sa = base[i] ^ ma;
-            *sb = base[(i + shift) & 15] ^ mb;
+        rng.shuffle(&mut perm);
+        let delta0 = (1 + (rng.next_u64() % 255)) as usize;
+        let mut sbox_s0 = [0u8; 256];
+        let mut sbox_s1 = [0u8; 256];
+        let mut sbox_t1 = [0u8; 256];
+        for i in 0..256 {
+            let r = rng.next_u8();
+            sbox_s0[i] = r;
+            sbox_s1[i] = r ^ perm[i];
+            sbox_t1[i] = r ^ perm[i ^ delta0];
         }
-
+        let m1 = rng.next_odd_u64();
+        let k1 = rng.next_odd_u64();
+        let sh1 = rng.next_range(17, 31);
+        let m2 = rng.next_odd_u64();
+        let k2 = rng.next_odd_u64();
+        let sh2 = rng.next_range(19, 35);
+        let out_mask = rng.next_odd_u64();
         Self {
-            a0,
-            a1,
-            a2,
-            a3,
-            b0_blinded,
-            b1,
-            b2,
-            b3,
-            out_k,
-            sbox_a,
-            sbox_b,
-            ma,
-            mb,
+            sbox_s0,
+            sbox_s1,
+            sbox_t1,
+            m1,
+            k1,
+            sh1,
+            m2,
+            k2,
+            sh2,
+            out_mask,
         }
     }
 
     fn emit_code(&self, out: &mut String, rng: &mut BuildRng) {
-        emit_split_u64(out, "vm_pred_pa0", self.a0, rng);
-        emit_split_u64(out, "vm_pred_pa1", self.a1, rng);
-        emit_split_u64(out, "vm_pred_pa2", self.a2, rng);
-        emit_split_u64(out, "vm_pred_pa3", self.a3, rng);
-        emit_split_u64(out, "vm_pred_pb0k", self.b0_blinded, rng);
-        emit_split_u64(out, "vm_pred_pb1", self.b1, rng);
-        emit_split_u64(out, "vm_pred_pb2", self.b2, rng);
-        emit_split_u64(out, "vm_pred_pb3", self.b3, rng);
-        emit_split_u64(out, "vm_pred_poutk", self.out_k, rng);
-        emit_split_u8(out, "vm_pred_ma", self.ma, rng);
-        emit_split_u8(out, "vm_pred_mb", self.mb, rng);
+        emit_split_u64(out, "vm_pred_m1", self.m1, rng);
+        emit_split_u64(out, "vm_pred_k1", self.k1, rng);
+        emit_split_u64(out, "vm_pred_m2", self.m2, rng);
+        emit_split_u64(out, "vm_pred_k2", self.k2, rng);
+        emit_split_u64(out, "vm_pred_om", self.out_mask, rng);
         out.push_str(&format!(
-            "static VM_PRED_SBOX_A: [u8; 16] = {:?};\n\
-             static VM_PRED_SBOX_B: [u8; 16] = {:?};\n\n\
+            "static VM_PRED_SPN_S0: [u8; 256] = {:?};\n\
+             static VM_PRED_SPN_S1: [u8; 256] = {:?};\n\
+             static VM_PRED_SPN_T1: [u8; 256] = {:?};\n\n\
+             #[inline(always)]\nfn vm_pred_subbytes(x: u64, lane0_twin: bool) -> u64 {{\n\
+             \tlet b = x.to_le_bytes();\n\
+             \tlet mut r = [0u8; 8];\n\
+             \tlet s0 = core::hint::black_box(&VM_PRED_SPN_S0);\n\
+             \tlet s1 = core::hint::black_box(&VM_PRED_SPN_S1);\n\
+             \tlet t1 = core::hint::black_box(&VM_PRED_SPN_T1);\n\
+             \tr[0] = s0[b[0] as usize] ^ if lane0_twin {{ t1[b[0] as usize] }} else {{ s1[b[0] as usize] }};\n\
+             \tr[1] = s0[b[1] as usize] ^ s1[b[1] as usize];\n\
+             \tr[2] = s0[b[2] as usize] ^ s1[b[2] as usize];\n\
+             \tr[3] = s0[b[3] as usize] ^ s1[b[3] as usize];\n\
+             \tr[4] = s0[b[4] as usize] ^ s1[b[4] as usize];\n\
+             \tr[5] = s0[b[5] as usize] ^ s1[b[5] as usize];\n\
+             \tr[6] = s0[b[6] as usize] ^ s1[b[6] as usize];\n\
+             \tr[7] = s0[b[7] as usize] ^ s1[b[7] as usize];\n\
+             \tu64::from_le_bytes(r)\n\
+             }}\n\n\
              #[inline(always)]\npub fn vm_pred_poly_a(x: u64) -> u64 {{\n\
              \tlet bx = core::hint::black_box(x);\n\
-             \tlet acc = vm_pred_pa3().wrapping_mul(bx).wrapping_add(vm_pred_pa2());\n\
-             \tlet acc = acc.wrapping_mul(bx).wrapping_add(vm_pred_pa1());\n\
-             \tcore::hint::black_box(acc.wrapping_mul(bx).wrapping_add(vm_pred_pa0()))\n\
+             \tlet mut y = vm_pred_subbytes(bx, false).wrapping_mul(vm_pred_m1());\n\
+             \ty ^= (y >> {}) ^ vm_pred_k1();\n\
+             \tlet mut z = vm_pred_subbytes(y, false).wrapping_mul(vm_pred_m2());\n\
+             \tz ^= (z >> {}) ^ vm_pred_k2();\n\
+             \tcore::hint::black_box(z ^ vm_pred_om())\n\
              }}\n\n\
              #[inline(always)]\npub fn vm_pred_poly_b(x: u64) -> u64 {{\n\
              \tlet bx = core::hint::black_box(x);\n\
-             \tlet x2 = bx.wrapping_mul(bx);\n\
-             \tlet x3 = x2.wrapping_mul(bx);\n\
-             \tlet sum = vm_pred_pb0k()\n\
-             \t\t.wrapping_add(vm_pred_pb1().wrapping_mul(bx))\n\
-             \t\t.wrapping_add(vm_pred_pb2().wrapping_mul(x2))\n\
-             \t\t.wrapping_add(vm_pred_pb3().wrapping_mul(x3));\n\
-             \tcore::hint::black_box(sum.wrapping_sub(vm_pred_poutk()))\n\
+             \tlet mut y = vm_pred_subbytes(bx, true).wrapping_mul(vm_pred_m1());\n\
+             \ty ^= (y >> {}) ^ vm_pred_k1();\n\
+             \tlet mut z = vm_pred_subbytes(y, false).wrapping_mul(vm_pred_m2());\n\
+             \tz ^= (z >> {}) ^ vm_pred_k2();\n\
+             \tcore::hint::black_box(z ^ vm_pred_om())\n\
              }}\n\n\
              #[inline(always)]\npub fn vm_pred_sbox_ne(x: u64) -> u64 {{\n\
              \tlet bx = core::hint::black_box(x);\n\
-             \tlet n0 = (bx & 15) as usize;\n\
-             \tlet n1 = ((bx >> 16) & 15) as usize;\n\
-             \tlet ma = vm_pred_ma();\n\
-             \tlet mb = vm_pred_mb();\n\
-             \tlet d0 = ((VM_PRED_SBOX_A[n0] ^ ma) ^ (VM_PRED_SBOX_B[n0] ^ mb)) as u64;\n\
-             \tlet d1 = ((VM_PRED_SBOX_A[n1] ^ ma) ^ (VM_PRED_SBOX_B[n1] ^ mb)) as u64;\n\
+             \tlet s0 = core::hint::black_box(&VM_PRED_SPN_S0);\n\
+             \tlet s1 = core::hint::black_box(&VM_PRED_SPN_S1);\n\
+             \tlet t1 = core::hint::black_box(&VM_PRED_SPN_T1);\n\
+             \tlet n0 = (bx & 0xFF) as usize;\n\
+             \tlet n1 = ((bx >> 16) & 0xFF) as usize;\n\
+             \tlet d0 = ((s0[n0] ^ s1[n0]) ^ (s0[n0] ^ t1[n0])) as u64;\n\
+             \tlet d1 = ((s0[n1] ^ s1[n1]) ^ (s0[n1] ^ t1[n1])) as u64;\n\
              \tcore::hint::black_box(d0 | (d1 << 8))\n\
              }}\n\n\
              #[inline(always)]\npub fn vm_pred_twin_diff(x: u64) -> u64 {{\n\
@@ -384,7 +378,7 @@ impl DisguisedTwinPredSpec {
              \tlet ds = vm_pred_sbox_ne(bx);\n\
              \tcore::hint::black_box(dp | ds)\n\
              }}\n\n",
-            self.sbox_a, self.sbox_b
+            self.sbox_s0, self.sbox_s1, self.sbox_t1, self.sh1, self.sh2, self.sh1, self.sh2
         ));
     }
 }

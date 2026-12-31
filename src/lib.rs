@@ -3140,8 +3140,10 @@ impl KiwiVm {
         let mut reg_add_m = [0u64; 16];
         let mut reg_quad_m = [0u64; 16];
         let mut regs_enc = [0u64; 16];
-        for i in 0..16 {
-            let salt = VmCtx::slot_vault_salt(i);
+        let mut i = 0usize;
+        loop {
+            let slot = i & 15;
+            let salt = VmCtx::slot_vault_salt(slot);
             k_seed = k_seed.wrapping_mul(step_mul).wrapping_add(step_weyl);
             let k = k_seed;
             k_seed = k_seed.wrapping_mul(step_mul).wrapping_add(step_weyl);
@@ -3151,12 +3153,16 @@ impl KiwiVm {
             let a1_inv = mod_inv_u64_runtime(a1);
             k_seed = k_seed.wrapping_mul(step_mul).wrapping_add(step_weyl);
             let a2 = (k_seed & !3) | 4;
-            reg_keys_m[i] = k ^ reg_vault_key ^ salt;
-            reg_mul_m[i] = a1 ^ reg_vault_key.rotate_left(13) ^ salt.rotate_left(7);
-            reg_inv_m[i] = a1_inv ^ reg_vault_key.rotate_left(29) ^ salt.rotate_left(17);
-            reg_add_m[i] = a0 ^ reg_vault_key.rotate_left(47) ^ salt.rotate_left(23);
-            reg_quad_m[i] = a2 ^ reg_vault_key.rotate_right(7) ^ salt.rotate_right(11);
-            regs_enc[i] = a0 ^ k;
+            reg_keys_m[slot] = k ^ reg_vault_key ^ salt;
+            reg_mul_m[slot] = a1 ^ reg_vault_key.rotate_left(13) ^ salt.rotate_left(7);
+            reg_inv_m[slot] = a1_inv ^ reg_vault_key.rotate_left(29) ^ salt.rotate_left(17);
+            reg_add_m[slot] = a0 ^ reg_vault_key.rotate_left(47) ^ salt.rotate_left(23);
+            reg_quad_m[slot] = a2 ^ reg_vault_key.rotate_right(7) ^ salt.rotate_right(11);
+            regs_enc[slot] = a0 ^ k;
+            i += 1;
+            if i == 16 {
+                break;
+            }
         }
 
         let vram_vault_key = k_seed.rotate_right(17) ^ vm_mba_mask_b();
@@ -3166,34 +3172,40 @@ impl KiwiVm {
         let mut vram_enc = [0u64; 64];
         let zero_poly2 = vm_poly2_encode(0);
         let mut vk_s = vram_vault_key;
-        for i in 0..64 {
+        let mut vi = 0usize;
+        loop {
+            let slot = vi & 63;
             vk_s = vk_s.wrapping_mul(step_mul).wrapping_add(step_weyl);
-            let salt = VmCtx::vram_slot_salt(i);
-            vram_keys_m[i] = vk_s ^ vram_vault_key ^ salt;
-            vram_enc[i] = zero_poly2 ^ vk_s;
+            let salt = VmCtx::vram_slot_salt(slot);
+            vram_keys_m[slot] = vk_s ^ vram_vault_key ^ salt;
+            vram_enc[slot] = zero_poly2 ^ vk_s;
+            vi += 1;
+            if vi == 64 {
+                break;
+            }
         }
 
         let stack_key = vk_s.rotate_left(VM_IV_ROT) ^ vm_trace_salt();
         let mut stack_slot_keys = [0u64; 32];
         let mut stack_enc = [0u64; 32];
         let mut sk = stack_key;
-        for i in 0..32 {
+        for (k_slot, e_slot) in stack_slot_keys.iter_mut().zip(stack_enc.iter_mut()) {
             sk = sk.wrapping_mul(step_mul).wrapping_add(step_weyl);
-            stack_slot_keys[i] = sk;
-            stack_enc[i] = sk;
+            *k_slot = sk;
+            *e_slot = sk;
         }
 
         let call_stack_key = sk.rotate_right(13) ^ vm_mba_mask_a();
         let mut call_stack_keys = [0u64; 16];
         let mut call_stack_enc = [CallFrameEnc::default(); 16];
         let mut ck = call_stack_key;
-        for i in 0..16 {
+        for (k_slot, e_slot) in call_stack_keys.iter_mut().zip(call_stack_enc.iter_mut()) {
             ck = ck.wrapping_mul(step_mul).wrapping_add(step_weyl);
             let ck1 = ck.wrapping_mul(step_mul).rotate_left(7);
             let ck2 = ck1.wrapping_add(step_weyl).rotate_right(13);
             let ck3 = ck2 ^ call_stack_key;
-            call_stack_keys[i] = ck;
-            call_stack_enc[i] = CallFrameEnc {
+            *k_slot = ck;
+            *e_slot = CallFrameEnc {
                 ret_pc: ck,
                 ks_s0: ck1,
                 ks_s1: ck2,
@@ -3335,7 +3347,7 @@ impl KiwiVm {
 
         while !ctx.halted && ctx.pc < ctx.ciphertext.len() {
             let mut burst = 4usize + (((ctx.tweak_s0 ^ ctx.tweak_s1) >> 5) & 3) as usize;
-            while burst > 0 && !ctx.halted && ctx.pc < ctx.ciphertext.len() {
+            loop {
                 dispatch_site!(0usize, 0, 1, 2, 3);
                 burst -= 1;
                 if burst == 0 || ctx.halted || ctx.pc >= ctx.ciphertext.len() {
@@ -3353,6 +3365,9 @@ impl KiwiVm {
                 }
                 dispatch_site!(3usize, 3, 0, 1, 2);
                 burst -= 1;
+                if burst == 0 || ctx.halted || ctx.pc >= ctx.ciphertext.len() {
+                    break;
+                }
             }
             ctx.check_burst_timing();
         }

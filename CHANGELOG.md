@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.3.0
+
+### Changed
+- **Post-checked vault key init loops (`src/lib.rs`, `build.rs`)**: Replaced `for i in 0..16` and `for i in 0..64` key-initialization ranges with post-checked `loop` constructs so LLVM stops emitting redundant pre-header loop-bounds branches, dropping binary Z3 branch cracks in release `bench.exe` from `2/139` to `0/139` alongside `0/112` SiMBA/quadratic-polynomial collapses and `0` textbook constants.
+
 ## v2.2.0
 
 ### Changed
