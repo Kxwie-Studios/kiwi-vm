@@ -502,11 +502,11 @@ impl WbKeyNetwork {
         let mut kt_s1 = [0u64; 256];
         let kt_rot = rng.next_range(5, 59);
         let kt_idx_mask = rng.next_u8() | 1;
-        for i in 0..256usize {
+        for (i, &val) in self.kt64.iter().enumerate() {
             let p = rng.next_u64();
             let slot = i ^ (kt_idx_mask as usize);
             kt_s1[slot] = p;
-            kt_s0[slot] = self.kt64[i].rotate_left(kt_rot) ^ p;
+            kt_s0[slot] = val.rotate_left(kt_rot) ^ p;
         }
         out.push_str("static VM_WB_KT64_S0: [u64; 256] = [\n");
         for chunk in kt_s0.chunks(4) {
