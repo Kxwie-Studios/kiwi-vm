@@ -2603,12 +2603,6 @@ fn inspect_x64_body(
                     if is_x64_abs_trampoline(w, scan) {
                         bp_detected |= 1;
                     }
-                    if scan + 1 < win_len && w[scan] == 0xCD && w[scan + 1] == 0x03 {
-                        bp_detected |= 1;
-                    }
-                    if scan + 5 < win_len && w[scan] == 0x68 && w[scan + 5] == 0xC3 {
-                        bp_detected |= 1;
-                    }
                     scan += 1;
                 }
                 scanned_end = pos.max(win_len.min(32));
