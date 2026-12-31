@@ -60,12 +60,24 @@ fn main() {
     }
     let dual_us = t1.elapsed().as_secs_f64() * 1e6 / f64::from(dual_iters);
 
+    let interlock_iters: u32 = 500;
+    let t2 = Instant::now();
+    for _ in 0..interlock_iters {
+        let p = vm
+            .execute_interlocked_bound(&prog_a, &prog_b, &inputs, &ctx)
+            .unwrap();
+        let k = p.derive_release_key(b"bench-interlock", &dual_digest, &ctx);
+        acc ^= k[0];
+    }
+    let interlock_us = t2.elapsed().as_secs_f64() * 1e6 / f64::from(interlock_iters);
+
     let mops = (ir_ops as f64 * f64::from(single_iters)) / (single_elapsed * 1e6);
 
     println!(
-        "kiwi-vm v2 benchmark (acc=0x{acc:02x}, ir_ops={ir_ops}, bytecode={}B):",
+        "kiwi-vm v2.1 benchmark (acc=0x{acc:02x}, ir_ops={ir_ops}, bytecode={}B):",
         prog_a.ciphertext.len()
     );
-    println!("  single v2 policy:  {single_us:.2} us/exec ({mops:.2} M VM ops/sec)");
-    println!("  dual v2 + release: {dual_us:.2} us/attestation");
+    println!("  single v2 policy:       {single_us:.2} us/exec ({mops:.2} M VM ops/sec)");
+    println!("  dual v2 + release:      {dual_us:.2} us/attestation");
+    println!("  interlocked 2-thread:   {interlock_us:.2} us/attestation");
 }

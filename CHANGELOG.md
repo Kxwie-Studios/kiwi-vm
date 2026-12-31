@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.0
+
+### Added
+- **Input-entangled S-box-ARX state evolution (`vm_sbox_arx64`, `state_acc`)**: Added a per-build 64-bit ARX + 3-share 256-byte S-box step (`vm_sbox_arx64` in `build.rs`) and a live `state_acc` accumulator on `VmCtx` seeded from `ExecutionContext`, `stream_nonce`, and all runtime `inputs` across 4 rounds at execution start. Every op (`begin_op`), `LoadInput`, and `FoldTrace` advances `state_acc` and feeds it into `rotate_reg_vault`, `prepare_dst_domain`, and `FinalizeProof`.
+- **Concurrent 2-thread interlocked execution (`execute_interlocked`, `execute_interlocked_bound`)**: Added `InterlockState` and `InterlockPeer` channels backed by `std::thread::scope` and atomic per-epoch token slots so dual polymorphic policies exchange S-box-ARX digests every 8 ops and prior to finalization. Results stay deterministic across clean runs while aborting or stalling either thread silently poisons the proof.
+- **Aliased stack-memory MBA bounces (`build.rs`)**: Updated all 9 generated `vm_inline_mba_*` helpers to bounce intermediates through a stack-local `[AtomicU64; 4]` scratchpad pinned behind `core::hint::black_box(&__kw_mem)` with dynamic slot indexing and per-build XOR masks, surviving `-O3` codegen into indexed x86_64 memory ops to break pure-SSA linear MBA simplifiers.
+- **Benchmark coverage (`examples/bench.rs`)**: Added `execute_interlocked_bound` timing alongside single and dual v2 policy execution.
+
 ## v2.0.0
 
 ### Added

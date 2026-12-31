@@ -1622,3 +1622,64 @@ fn v2_macro_control_flow_and_key_release_divergence() {
     let k_bad = bad.derive_release_key(b"v2-release", &prog_digest, &ctx);
     assert_ne!(*k_clean, *k_bad);
 }
+
+#[test]
+fn v21_interlocked_concurrent_execution_is_deterministic_and_diverges_on_tamper() {
+    let (pa, pb) = kiwi_vm::policy::precompiled_entitlement_policy_v2_pair();
+    let hash_a = [0x11u8; 32];
+    let hash_b = [0x22u8; 32];
+    let hash_c = [0x33u8; 32];
+    let clean_inputs = kiwi_vm::policy::pack_entitlement_v2_inputs(
+        2,
+        1,
+        0,
+        &hash_a,
+        &hash_a,
+        &hash_b,
+        &hash_b,
+        &hash_c,
+        &hash_c,
+        1_760_000_000,
+        1_760_003_600,
+        0xCAFE_BABE_1337,
+    );
+    let mut bad_inputs = clean_inputs;
+    bad_inputs[2] = 0x40;
+
+    let ctx = ExecutionContext {
+        challenge_nonce: 0xCAFE_BABE_1337,
+        hwid_binding: b"interlock-hwid-v21",
+        policy_digest: b"interlock-policy-v21",
+        runtime_flags: 0,
+    };
+
+    let mut vm = KiwiVm::new();
+    let p1 = vm
+        .execute_interlocked_bound(&pa, &pb, &clean_inputs, &ctx)
+        .unwrap();
+    let p2 = vm
+        .execute_interlocked_bound(&pa, &pb, &clean_inputs, &ctx)
+        .unwrap();
+    let p_dual = vm
+        .execute_dual_bound(&pa, &pb, &clean_inputs, &ctx)
+        .unwrap();
+    let p_bad = vm
+        .execute_interlocked_bound(&pa, &pb, &bad_inputs, &ctx)
+        .unwrap();
+
+    assert!(p1.is_clean());
+    assert!(p1.verify_seal());
+    assert_eq!(p1.key(), p2.key());
+    assert_eq!(p1.poison_diffusion_key(), [0u8; 32]);
+    assert_ne!(p1.key(), p_dual.key());
+    assert!(!p_bad.is_clean());
+    assert_ne!(p1.key(), p_bad.key());
+    assert_ne!(p_bad.poison_diffusion_key(), [0u8; 32]);
+
+    let mut broken_b = pb.clone();
+    broken_b.ciphertext[0] ^= 0xFF;
+    assert!(matches!(
+        vm.execute_interlocked_bound(&pa, &broken_b, &clean_inputs, &ctx),
+        Err(VmError::InvalidMac)
+    ));
+}

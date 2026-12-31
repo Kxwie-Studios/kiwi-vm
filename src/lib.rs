@@ -24,6 +24,9 @@ use crate::mba::{
 };
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -473,6 +476,157 @@ struct KeyVault {
     call_stack_key: u64,
 }
 
+const INTERLOCK_SLOTS: usize = 32;
+const INTERLOCK_STRIDE: u64 = 8;
+
+struct InterlockState {
+    epoch: [AtomicU64; 2],
+    tokens: [[AtomicU64; INTERLOCK_SLOTS]; 2],
+    final_ready: [AtomicBool; 2],
+    final_token: [AtomicU64; 2],
+    done: [AtomicBool; 2],
+}
+
+impl InterlockState {
+    fn new() -> Self {
+        Self {
+            epoch: [AtomicU64::new(0), AtomicU64::new(0)],
+            tokens: [
+                core::array::from_fn(|_| AtomicU64::new(0)),
+                core::array::from_fn(|_| AtomicU64::new(0)),
+            ],
+            final_ready: [AtomicBool::new(false), AtomicBool::new(false)],
+            final_token: [AtomicU64::new(0), AtomicU64::new(0)],
+            done: [AtomicBool::new(false), AtomicBool::new(false)],
+        }
+    }
+}
+
+struct InterlockPeer {
+    lane: usize,
+    shared: Arc<InterlockState>,
+    next_epoch: u64,
+    exchanges: u64,
+    finalized_sync: bool,
+}
+
+impl InterlockPeer {
+    fn new(lane: usize, shared: Arc<InterlockState>) -> Self {
+        Self {
+            lane,
+            shared,
+            next_epoch: 1,
+            exchanges: 0,
+            finalized_sync: false,
+        }
+    }
+
+    fn step_sync(&mut self, state_acc: &mut u64, trace: &mut blake3::Hasher) -> u64 {
+        if self.next_epoch >= INTERLOCK_SLOTS as u64 {
+            return 0;
+        }
+        let e = self.next_epoch;
+        self.next_epoch += 1;
+        let me = self.lane;
+        let other = me ^ 1;
+        let my_tok = vm_sbox_arx64(
+            *state_acc,
+            (e << 16) ^ ((me as u64).wrapping_add(1)).wrapping_mul(vm_reg_step_mul()),
+        );
+        self.shared.tokens[me][e as usize].store(my_tok, Ordering::Release);
+        self.shared.epoch[me].store(e, Ordering::Release);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut spins = 0u32;
+        loop {
+            if self.shared.epoch[other].load(Ordering::Acquire) >= e {
+                let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+                *state_acc = vm_sbox_arx64(*state_acc, ptok);
+                trace.update(&ptok.to_le_bytes());
+                self.exchanges += 1;
+                return 0;
+            }
+            if self.shared.final_ready[other].load(Ordering::Acquire) {
+                if self.shared.epoch[other].load(Ordering::Acquire) >= e {
+                    let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+                    *state_acc = vm_sbox_arx64(*state_acc, ptok);
+                    trace.update(&ptok.to_le_bytes());
+                    self.exchanges += 1;
+                }
+                return 0;
+            }
+            if self.shared.done[other].load(Ordering::Acquire) {
+                if self.shared.epoch[other].load(Ordering::Acquire) >= e {
+                    let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+                    *state_acc = vm_sbox_arx64(*state_acc, ptok);
+                    trace.update(&ptok.to_le_bytes());
+                    self.exchanges += 1;
+                    return 0;
+                }
+                return u64::from(!self.shared.final_ready[other].load(Ordering::Acquire));
+            }
+            spins = spins.wrapping_add(1);
+            if (spins & 63) == 0 {
+                if Instant::now() >= deadline {
+                    return 1;
+                }
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    fn finalize_sync(&mut self, state_acc: &mut u64, trace: &mut blake3::Hasher) -> u64 {
+        if self.finalized_sync {
+            return 0;
+        }
+        self.finalized_sync = true;
+        let me = self.lane;
+        let other = me ^ 1;
+        let my_ftok = vm_sbox_arx64(*state_acc, vm_dom_interlock() ^ ((me as u64) + 1));
+        self.shared.final_token[me].store(my_ftok, Ordering::Release);
+        self.shared.final_ready[me].store(true, Ordering::Release);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut spins = 0u32;
+        loop {
+            if self.shared.final_ready[other].load(Ordering::Acquire) {
+                let pftok = self.shared.final_token[other].load(Ordering::Acquire);
+                *state_acc = vm_sbox_arx64(*state_acc, pftok);
+                trace.update(&pftok.to_le_bytes());
+                self.exchanges += 1;
+                return 0;
+            }
+            if self.shared.done[other].load(Ordering::Acquire) {
+                if self.shared.final_ready[other].load(Ordering::Acquire) {
+                    let pftok = self.shared.final_token[other].load(Ordering::Acquire);
+                    *state_acc = vm_sbox_arx64(*state_acc, pftok);
+                    trace.update(&pftok.to_le_bytes());
+                    self.exchanges += 1;
+                    return 0;
+                }
+                return 1;
+            }
+            spins = spins.wrapping_add(1);
+            if (spins & 63) == 0 {
+                if Instant::now() >= deadline {
+                    return 1;
+                }
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+}
+
+impl Drop for InterlockPeer {
+    fn drop(&mut self) {
+        self.shared.done[self.lane].store(true, Ordering::Release);
+    }
+}
+
 struct VmCtx<'a> {
     regs_enc: [u64; 16],
     vault_ptr_enc: usize,
@@ -487,6 +641,8 @@ struct VmCtx<'a> {
     poison_sticky: u64,
     poison_mix: u64,
     decoy_acc: u64,
+    state_acc: u64,
+    interlock: Option<InterlockPeer>,
     pc: usize,
     ks_s0: u64,
     ks_s1: u64,
@@ -536,6 +692,8 @@ impl<'a> Drop for VmCtx<'a> {
         self.poison_sticky.zeroize();
         self.poison_mix.zeroize();
         self.decoy_acc.zeroize();
+        self.state_acc.zeroize();
+        self.interlock = None;
         self.pc.zeroize();
         self.ks_s0.zeroize();
         self.ks_s1.zeroize();
@@ -588,7 +746,8 @@ impl<'a> VmCtx<'a> {
 
     #[inline(always)]
     fn rotate_reg_vault(&mut self) {
-        let pc_mix = (self.pc as u64).wrapping_mul(vm_reg_step_mul()) ^ self.tweak_s0;
+        let pc_mix =
+            (self.pc as u64).wrapping_mul(vm_reg_step_mul()) ^ self.tweak_s0 ^ self.state_acc;
         let old_pm = self.vault_ptr_mask;
         let new_pm = old_pm
             .rotate_left(13)
@@ -639,8 +798,10 @@ impl<'a> VmCtx<'a> {
         let salt = Self::slot_vault_salt(i);
         let step_mul = vm_reg_step_mul();
         let step_weyl = vm_reg_step_weyl();
-        let mix =
-            (self.pc as u64).wrapping_mul(step_mul) ^ self.exec_ops.rotate_left(9) ^ self.tweak_s0;
+        let mix = (self.pc as u64).wrapping_mul(step_mul)
+            ^ self.exec_ops.rotate_left(9)
+            ^ self.tweak_s0
+            ^ self.state_acc;
 
         let v = self.vault_mut();
         let vk = v.reg_vault_key;
@@ -765,6 +926,21 @@ impl<'a> VmCtx<'a> {
         let tag = (vm_trace_salt() ^ (self.pc as u64).rotate_left(11) ^ self.exec_ops) | 1;
         self.record_poison(post_fin, tag);
         self.exec_ops = self.exec_ops.wrapping_add(1);
+        self.state_acc = vm_sbox_arx64(
+            self.state_acc,
+            (self.pc as u64).wrapping_mul(vm_reg_step_mul()) ^ self.exec_ops ^ self.tweak_s0,
+        );
+        if (self.exec_ops % INTERLOCK_STRIDE) == 0 {
+            let sync_fail = if let Some(ref mut peer) = self.interlock {
+                peer.step_sync(&mut self.state_acc, &mut self.trace)
+            } else {
+                0
+            };
+            if sync_fail != 0 {
+                let sync_tag = (vm_dom_interlock() ^ (self.pc as u64).rotate_left(7)) | 1;
+                self.record_poison(1, sync_tag);
+            }
+        }
         self.rotate_reg_vault();
     }
 
@@ -1053,6 +1229,10 @@ fn h_load_input(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
         ^ (ctx.pc as u64))
         | 1;
     ctx.record_poison(oob_fail, oob_tag);
+    ctx.state_acc = vm_sbox_arx64(
+        ctx.state_acc,
+        val ^ ((slot as u64).wrapping_add(1)).wrapping_mul(vm_reg_step_weyl()),
+    );
     ctx.set_reg(dst, val);
     Ok(())
 }
@@ -1371,6 +1551,7 @@ fn h_fold_trace(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
     ctx.tweak_s1 = ctx
         .tweak_s1
         .wrapping_add(v.rotate_right(19) ^ vm_trace_salt());
+    ctx.state_acc = vm_sbox_arx64(ctx.state_acc, v ^ ctx.tweak_s0);
     Ok(())
 }
 
@@ -2641,12 +2822,24 @@ fn h_finalize_proof(ctx: &mut VmCtx<'_>) -> Result<(), VmError> {
 
     ctx.check_cycle_budget();
 
-    let mut tweak_buf = [0u8; 16];
+    let fin_sync_fail = if let Some(ref mut peer) = ctx.interlock {
+        peer.finalize_sync(&mut ctx.state_acc, &mut ctx.trace)
+    } else {
+        0
+    };
+    if fin_sync_fail != 0 {
+        let fin_sync_tag = (vm_dom_interlock() ^ ctx.exec_ops.rotate_left(11)) | 1;
+        ctx.record_poison(1, fin_sync_tag);
+    }
+
+    let mut tweak_buf = [0u8; 24];
     tweak_buf[0..8].copy_from_slice(&ctx.tweak_s0.to_le_bytes());
     tweak_buf[8..16].copy_from_slice(&ctx.tweak_s1.to_le_bytes());
+    tweak_buf[16..24].copy_from_slice(&ctx.state_acc.to_le_bytes());
     let tweak_commit = Zeroizing::new(vm_wb_derive_key(vm_dom_trace() ^ ctx.tweak_s0, &tweak_buf));
     ctx.trace.update(&ctx.tweak_s0.to_le_bytes());
     ctx.trace.update(&ctx.tweak_s1.to_le_bytes());
+    ctx.trace.update(&ctx.state_acc.to_le_bytes());
     ctx.trace.update(&*tweak_commit);
     let final_poison = ctx.finalize_poison_word();
     ctx.trace.update(&final_poison.to_le_bytes());
@@ -2841,11 +3034,23 @@ impl KiwiVm {
 
     #[inline(never)]
     fn execute_internal(
-        &mut self,
+        &self,
         prog: &CompiledProgram,
         inputs: &[u64],
         exec_ctx: &ExecutionContext<'_>,
         strict_inputs: bool,
+    ) -> Result<ExecutionProof, VmError> {
+        self.execute_with_interlock(prog, inputs, exec_ctx, strict_inputs, None)
+    }
+
+    #[inline(never)]
+    fn execute_with_interlock(
+        &self,
+        prog: &CompiledProgram,
+        inputs: &[u64],
+        exec_ctx: &ExecutionContext<'_>,
+        strict_inputs: bool,
+        interlock: Option<InterlockPeer>,
     ) -> Result<ExecutionProof, VmError> {
         if prog.build_id != VM_BUILD_ID {
             return Err(VmError::BuildMismatch);
@@ -2889,11 +3094,25 @@ impl KiwiVm {
 
         let step_mul = vm_reg_step_mul();
         let step_weyl = vm_reg_step_weyl();
+        let mut state_acc = vm_sbox_arx64(ctx_lo ^ prog.stream_nonce, ctx_hi ^ VM_BUILD_ID);
+        for (idx, &inp) in inputs.iter().enumerate() {
+            state_acc = vm_sbox_arx64(
+                state_acc,
+                inp ^ ((idx as u64).wrapping_add(1)).wrapping_mul(step_mul),
+            );
+        }
+        for r in 0..4u64 {
+            state_acc = vm_sbox_arx64(
+                state_acc,
+                step_weyl.wrapping_mul(r.wrapping_add(1)) ^ vm_trace_salt(),
+            );
+        }
         let mut k_seed = vm_reg_file_seed()
             ^ prog.stream_nonce
             ^ (self.runtime_ptr_mask as u64)
             ^ ctx_lo
-            ^ ctx_hi.rotate_left(17);
+            ^ ctx_hi.rotate_left(17)
+            ^ state_acc;
         let reg_vault_key = k_seed.rotate_left(23) ^ vm_mba_mask_a();
         let mut reg_keys_m = [0u64; 16];
         let mut reg_mul_m = [0u64; 16];
@@ -3003,6 +3222,8 @@ impl KiwiVm {
             poison_sticky: 0,
             poison_mix: 0,
             decoy_acc: 0,
+            state_acc,
+            interlock,
             pc: 0,
             ks_s0,
             ks_s1,
@@ -3195,6 +3416,89 @@ impl KiwiVm {
         dual_salt[0..8].copy_from_slice(&dual_prog_digest[0..8]);
         dual_salt[8..16].copy_from_slice(&ctx_digest[0..8]);
         let dual_key = Zeroizing::new(vm_wb_derive_key(vm_dom_dual(), &dual_salt));
+        let mut h = blake3::Hasher::new_keyed(&dual_key);
+        h.update(&pa.key);
+        h.update(&pb.key);
+        h.update(&combined_poison.to_le_bytes());
+        h.update(&dual_prog_digest);
+        h.update(&ctx_digest);
+        let key = *h.finalize().as_bytes();
+        scrub_hasher(&mut h);
+
+        Ok(ExecutionProof::new_sealed(
+            key,
+            combined_poison,
+            dual_prog_digest,
+            ctx_digest,
+        ))
+    }
+
+    pub fn execute_interlocked(
+        &mut self,
+        prog_a: &CompiledProgram,
+        prog_b: &CompiledProgram,
+        inputs: &[u64],
+    ) -> Result<ExecutionProof, VmError> {
+        let default_ctx = ExecutionContext::default();
+        self.execute_interlocked_internal(
+            prog_a,
+            prog_b,
+            inputs,
+            &default_ctx,
+            self.config.strict_inputs,
+        )
+    }
+
+    pub fn execute_interlocked_bound(
+        &mut self,
+        prog_a: &CompiledProgram,
+        prog_b: &CompiledProgram,
+        inputs: &[u64],
+        ctx: &ExecutionContext<'_>,
+    ) -> Result<ExecutionProof, VmError> {
+        self.execute_interlocked_internal(prog_a, prog_b, inputs, ctx, true)
+    }
+
+    #[inline(never)]
+    fn execute_interlocked_internal(
+        &self,
+        prog_a: &CompiledProgram,
+        prog_b: &CompiledProgram,
+        inputs: &[u64],
+        ctx: &ExecutionContext<'_>,
+        strict_inputs: bool,
+    ) -> Result<ExecutionProof, VmError> {
+        let shared = Arc::new(InterlockState::new());
+        let peer_a = InterlockPeer::new(0, Arc::clone(&shared));
+        let peer_b = InterlockPeer::new(1, Arc::clone(&shared));
+
+        let (res_a, res_b) = std::thread::scope(|s| {
+            let handle_b = s.spawn(|| {
+                self.execute_with_interlock(prog_b, inputs, ctx, strict_inputs, Some(peer_b))
+            });
+            let ra = self.execute_with_interlock(prog_a, inputs, ctx, strict_inputs, Some(peer_a));
+            let rb = handle_b.join().unwrap_or(Err(VmError::MissingProof));
+            (ra, rb)
+        });
+
+        let pa = res_a?;
+        let pb = res_b?;
+
+        let dual_prog_digest = dual_program_digest(prog_a, prog_b);
+        let ctx_digest = ctx.digest();
+
+        let seal_err = pa.seal_diff() | pb.seal_diff();
+        let raw_or = pa.invariant_poison_accumulator | pb.invariant_poison_accumulator | seal_err;
+        let raw_mix = pa.invariant_poison_accumulator.rotate_left(17)
+            ^ pb.invariant_poison_accumulator
+                .wrapping_mul(vm_reg_step_mul())
+            ^ seal_err.wrapping_mul(vm_reg_step_weyl());
+        let combined_poison = ct_select(ct_eq(raw_or, 0), 0, (raw_or ^ raw_mix) | 1);
+
+        let mut dual_salt = [0u8; 16];
+        dual_salt[0..8].copy_from_slice(&dual_prog_digest[0..8]);
+        dual_salt[8..16].copy_from_slice(&ctx_digest[0..8]);
+        let dual_key = Zeroizing::new(vm_wb_derive_key(vm_dom_interlock(), &dual_salt));
         let mut h = blake3::Hasher::new_keyed(&dual_key);
         h.update(&pa.key);
         h.update(&pb.key);

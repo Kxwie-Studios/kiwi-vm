@@ -23,7 +23,8 @@
 
 - **Private build-secret codegen (`build.rs`)**: Every build seeds a BLAKE3-backed RNG from `KIWI_VM_BUILD_SECRET` (plus optional `KIWI_VM_BUILD_SEED` or OS entropy, with `KIWI_VM_REQUIRE_SECRET=1` fail-closed enforcement in CI) to generate build-unique keystream topologies, opcode permutations, register permutations, S-boxes, whitebox T-boxes, 4 masked dispatch table builders, and precompiled policies.
 - **Whitebox key derivation (`vm_wb_derive_key`)**: Replaces static 0-arg key getters with an 8-round 4-lane Feistel network using four build-generated 256-byte keyed S-boxes, a masked 64-bit T-box, and a quadratic polynomial round function bound to per-call domain tags and context salts.
-- **Encoded-domain execution & T-box MBA (`src/mba.rs`, `src/lib.rs`)**: Virtual registers remain encoded as per-register quadratic permutation polynomials (`a0 + a1*x + a2*x^2 ^ k`) whose parameters stay masked against a `reg_vault_key` rotated on every op. Core ALU and compare handlers transform directly between encoded domains through build-polymorphic 4-bit whitebox T-boxes and inline MBA helpers, paired with 64-bit ARX-Mul + 3-round Feistel bijection zero invariants.
+- **Encoded-domain execution, S-box-ARX evolution & aliased-memory MBA (`src/mba.rs`, `src/lib.rs`)**: Virtual registers remain encoded as per-register quadratic permutation polynomials (`a0 + a1*x + a2*x^2 ^ k`) whose parameters stay masked against a `reg_vault_key` rotated on every op. A 64-bit `state_acc` seeded from live inputs and execution context steps through 3-share 256-byte S-box-ARX rounds (`vm_sbox_arx64`) on every instruction and input load, coupling register domain rotation to runtime path history. Core ALU and compare handlers operate directly between encoded domains through build-polymorphic 4-bit whitebox T-boxes and inline MBA helpers that bounce intermediates through a `black_box`-pinned stack `[AtomicU64; 4]` scratchpad.
+- **Concurrent 2-thread interlocked execution (`execute_interlocked`, `execute_interlocked_bound`)**: Runs dual polymorphic policies on two concurrent OS threads via `std::thread::scope`, exchanging per-epoch S-box-ARX state tokens every 8 instructions and at finalization over atomic lockstep channels. Both lanes mix peer tokens into `state_acc` and the BLAKE3 trace deterministically; stalling or dropping a peer lane poisons the execution proof branchlessly.
 - **Multi-table burst dispatch, handler cloning & superinstruction fusion (`src/compiler.rs`, `src/lib.rs`)**: Dispatches bursts across four unrolled sites selecting among four build-shuffled 256-slot masked tables via `(tweak_s0 ^ exec_ops ^ site) & 3`. Hot opcodes (`LoadImm`, `MbaAdd`, `MbaSub`, `MbaXor`, `Rotl`, `CmpEq`, `AssertZero`, `AssertNonZero`) have three structurally distinct clones with permuted operand decode orders; the compiler also fuses 6 common consecutive op pairs into superinstructions and randomly splits `LoadImm` into two 32-bit micro-ops.
 - **Control-flow virtualization, encrypted VRAM & dead-path chaff**: Supports encrypted branches (`Label`, `Jmp`, `Jz`, `Jnz`), computed indirect jumps (`LoadLabel`, `JmpReg`), an encrypted 16-slot call stack (`Call`, `Ret`), a 64-slot affine-addressed encrypted virtual RAM (`LoadMem`, `StoreMem`) with rolling re-keying, and three randomized dead-path templates guarded by input-dependent bijection predicates.
 - **Multi-window body integrity & anti-trace guard (`VerifySelf`, `FinalizeProof`)**: Scans up to 256 bytes per monitored target (page-clamped or bounded by `VmConfig::code_bounds`), hashes prologue, middle, and tail body windows across 87 handlers and core routines, runs periodic ciphertext MAC checks (`VmConfig::mac_recheck_interval`), checks burst stall timing when `verify_handler_baseline` is enabled, and binds rolling block tweaks into `FinalizeProof`.
@@ -36,7 +37,7 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.0.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.1.0" }
 ```
 
 ### Compiling and executing a custom policy
@@ -96,12 +97,13 @@ Optionally pair with `KIWI_VM_BUILD_SEED` (64-bit hex) for reproducible builds u
 
 ## Benchmark
 
-Measured with `cargo run --release --example bench` on Windows x86_64 (`109` IR ops, `942 B` encrypted v2 entitlement bytecode):
+Measured with `cargo run --release --example bench` on Windows x86_64 (`109` IR ops, `842 B` encrypted v2 entitlement bytecode):
 
 | Workload | Latency | Throughput |
 | --- | --- | --- |
-| Single v2 policy (`execute_bound`) | `149.8 us/exec` | `0.73 M VM ops/sec` |
-| Dual v2 policy + `derive_release_key` | `322.5 us/attestation` | - |
+| Single v2 policy (`execute_bound`) | `133.00 us/exec` | `0.82 M VM ops/sec` |
+| Dual v2 policy + `derive_release_key` | `281.04 us/attestation` | - |
+| Interlocked 2-thread (`execute_interlocked_bound`) | `326.12 us/attestation` | - |
 
 ## Build & Test
 

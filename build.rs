@@ -1497,12 +1497,28 @@ fn emit_mba_variants(out: &mut String, rng: &mut BuildRng) {
         ("vm_inline_mba_xor_1", emit_mba_xor_body(xor_v1)),
         ("vm_inline_mba_xor_2", emit_mba_xor_body(xor_v2)),
     ] {
+        let slot_salt = rng.next_odd_u64();
+        let mem_mask = rng.next_odd_u64();
+        let d0 = rng.next_u64();
+        let d1 = rng.next_u64();
+        let d2 = rng.next_u64();
+        let d3 = rng.next_u64();
         out.push_str(&format!(
             "#[inline(always)]\npub fn {name}(x: u64, y: u64) -> u64 {{\n\
              \tlet x = core::hint::black_box(x);\n\
              \tlet y = core::hint::black_box(y);\n\
              {body}\
-             \tcore::hint::black_box(raw ^ vm_gen_nonlinear_zero_inline(x, y))\n\
+             \tlet __kw_mem: [::core::sync::atomic::AtomicU64; 4] = [\n\
+             \t\t::core::sync::atomic::AtomicU64::new(0x{d0:016X}),\n\
+             \t\t::core::sync::atomic::AtomicU64::new(0x{d1:016X}),\n\
+             \t\t::core::sync::atomic::AtomicU64::new(0x{d2:016X}),\n\
+             \t\t::core::sync::atomic::AtomicU64::new(0x{d3:016X}),\n\
+             \t];\n\
+             \tlet __kw_ptr = core::hint::black_box(&__kw_mem);\n\
+             \tlet __kw_slot = ((x ^ y ^ 0x{slot_salt:016X}) & 3) as usize;\n\
+             \t__kw_ptr[__kw_slot].store(raw ^ 0x{mem_mask:016X}, ::core::sync::atomic::Ordering::Relaxed);\n\
+             \tlet raw_mem = __kw_ptr[__kw_slot].load(::core::sync::atomic::Ordering::Relaxed) ^ 0x{mem_mask:016X};\n\
+             \tcore::hint::black_box(raw_mem ^ vm_gen_nonlinear_zero_inline(x, y))\n\
              }}\n\n"
         ));
     }
@@ -1939,6 +1955,9 @@ fn main() {
     let dom_policy_tag = rng.next_odd_u64();
     let dom_release = rng.next_odd_u64();
     let dom_keystream = rng.next_odd_u64();
+    let dom_interlock = rng.next_odd_u64();
+    let sbox_arx_mul = rng.next_odd_u64();
+    let sbox_arx_rot = rng.next_range(7, 55);
 
     let mask_reg_at = |reg: u8, pc: usize| -> u8 {
         let lo = (reg & 0x0F) ^ ((pc as u8).wrapping_mul(reg_op_mask_salt) & 0x0F);
@@ -2684,6 +2703,8 @@ fn main() {
     emit_split_u64(&mut out, "vm_dom_policy_tag", dom_policy_tag, &mut rng);
     emit_split_u64(&mut out, "vm_dom_release", dom_release, &mut rng);
     emit_split_u64(&mut out, "vm_dom_keystream", dom_keystream, &mut rng);
+    emit_split_u64(&mut out, "vm_dom_interlock", dom_interlock, &mut rng);
+    emit_split_u64(&mut out, "vm_sbox_arx_mul", sbox_arx_mul, &mut rng);
     out.push('\n');
 
     emit_quad_poly(&mut out, "vm_poly", &poly1, &mut rng);
@@ -2734,9 +2755,17 @@ fn main() {
     );
 
     emit_masked_byte_table(&mut out, "vm_sbox_lookup_usize", &sbox, &mut rng);
-    out.push_str(
-        "#[inline(always)]\npub fn vm_sbox_lookup(b: u8) -> u8 { vm_sbox_lookup_usize(b as usize) }\n\n",
-    );
+    out.push_str(&format!(
+        "#[inline(always)]\npub fn vm_sbox_lookup(b: u8) -> u8 {{ vm_sbox_lookup_usize(b as usize) }}\n\n\
+         #[inline(never)]\npub fn vm_sbox_arx64(state: u64, salt: u64) -> u64 {{\n\
+         \tlet v0 = core::hint::black_box(state.wrapping_add(salt).wrapping_mul(vm_sbox_arx_mul()));\n\
+         \tlet v1 = v0 ^ v0.rotate_left({sbox_arx_rot});\n\
+         \tlet s0 = vm_sbox_lookup((v1 & 0xFF) as u8) as u64;\n\
+         \tlet s1 = vm_sbox_lookup(((v1 >> 24) & 0xFF) as u8) as u64;\n\
+         \tlet fold = (s0 << 11) ^ (s1 << 43);\n\
+         \tcore::hint::black_box(v1 ^ (v1 >> 19) ^ fold)\n\
+         }}\n\n"
+    ));
 
     out.push_str("pub const PRECOMPILED_POLICY_MAC: [u8; 32] = [");
     for b in policy_mac {
