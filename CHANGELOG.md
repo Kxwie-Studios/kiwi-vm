@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.2.0
+
+### Changed
+- **Zero-allocation stack-pinned `KeyVault` and aligned lockstep channels (`src/lib.rs`)**: Moved `KeyVault` from per-run `Box::new` heap allocation onto a stack-pinned slot accessed through the existing per-op rotating XOR-masked pointer and explicitly zeroized on drop, aligned `InterlockState` atomic lanes to 64-byte cache lines (`#[repr(align(64))]`) to eliminate false sharing between threads, sampled `Instant::now()` lazily every 16 ops instead of every op, and raised the default periodic `mac_recheck_interval` to 128 ops. Single v2 policy execution dropped from `187.9 us` (`p99 497.7 us`) to `148.4 us` (`p99 193.9 us`).
+
+### Fixed
+- **Exact 64-bit Hensel lifting in blinded quadratic decode (`src/mba.rs`)**: Fixed `quad_decode_blinded` to run all 5 Hensel lifting steps (`0..5`, skipping the redundant derivative update on the last iteration) so `a2 % 4 == 0` recovers all 64 bits exactly mod `2^64`.
+
 ## v2.1.0
 
 ### Added

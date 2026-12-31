@@ -37,7 +37,7 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.1.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.2.0" }
 ```
 
 ### Compiling and executing a custom policy

@@ -34,15 +34,15 @@ pub(crate) fn quad_decode_blinded(w: EncWord, blind: u64) -> u64 {
             .wrapping_add(w.a2.wrapping_mul(blind).wrapping_mul(blind));
     let two_a2 = w.a2.wrapping_shl(1);
     let q1 = w.a1.wrapping_sub(two_a2.wrapping_mul(blind));
-    let mut z = core::hint::black_box(y.wrapping_sub(q0).wrapping_mul(w.a1_inv));
+    let mut z = y.wrapping_sub(q0).wrapping_mul(w.a1_inv);
     let mut u = w.a1_inv;
-    for step in 0..6 {
+    for step in 0..5 {
         let fz = q0
             .wrapping_add(q1.wrapping_mul(z))
             .wrapping_add(w.a2.wrapping_mul(z).wrapping_mul(z))
             .wrapping_sub(y);
-        z = core::hint::black_box(z.wrapping_sub(fz.wrapping_mul(u)));
-        if step < 5 {
+        z = z.wrapping_sub(fz.wrapping_mul(u));
+        if step < 4 {
             let df = q1.wrapping_add(two_a2.wrapping_mul(z));
             u = u.wrapping_mul(2u64.wrapping_sub(df.wrapping_mul(u)));
         }

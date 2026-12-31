@@ -93,7 +93,7 @@ impl Default for VmConfig {
             strict_inputs: false,
             verify_handler_baseline: true,
             code_bounds: None,
-            mac_recheck_interval: 64,
+            mac_recheck_interval: 128,
         }
     }
 }
@@ -479,25 +479,35 @@ struct KeyVault {
 const INTERLOCK_SLOTS: usize = 32;
 const INTERLOCK_STRIDE: u64 = 8;
 
+#[repr(align(64))]
+struct InterlockLane {
+    epoch: AtomicU64,
+    final_ready: AtomicBool,
+    final_token: AtomicU64,
+    done: AtomicBool,
+    tokens: [AtomicU64; INTERLOCK_SLOTS],
+}
+
+impl InterlockLane {
+    fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            final_ready: AtomicBool::new(false),
+            final_token: AtomicU64::new(0),
+            done: AtomicBool::new(false),
+            tokens: core::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+}
+
 struct InterlockState {
-    epoch: [AtomicU64; 2],
-    tokens: [[AtomicU64; INTERLOCK_SLOTS]; 2],
-    final_ready: [AtomicBool; 2],
-    final_token: [AtomicU64; 2],
-    done: [AtomicBool; 2],
+    lanes: [InterlockLane; 2],
 }
 
 impl InterlockState {
     fn new() -> Self {
         Self {
-            epoch: [AtomicU64::new(0), AtomicU64::new(0)],
-            tokens: [
-                core::array::from_fn(|_| AtomicU64::new(0)),
-                core::array::from_fn(|_| AtomicU64::new(0)),
-            ],
-            final_ready: [AtomicBool::new(false), AtomicBool::new(false)],
-            final_token: [AtomicU64::new(0), AtomicU64::new(0)],
-            done: [AtomicBool::new(false), AtomicBool::new(false)],
+            lanes: [InterlockLane::new(), InterlockLane::new()],
         }
     }
 }
@@ -533,46 +543,48 @@ impl InterlockPeer {
             *state_acc,
             (e << 16) ^ ((me as u64).wrapping_add(1)).wrapping_mul(vm_reg_step_mul()),
         );
-        self.shared.tokens[me][e as usize].store(my_tok, Ordering::Release);
-        self.shared.epoch[me].store(e, Ordering::Release);
+        self.shared.lanes[me].tokens[e as usize].store(my_tok, Ordering::Release);
+        self.shared.lanes[me].epoch.store(e, Ordering::Release);
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut deadline: Option<Instant> = None;
         let mut spins = 0u32;
         loop {
-            if self.shared.epoch[other].load(Ordering::Acquire) >= e {
-                let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+            let peer = &self.shared.lanes[other];
+            if peer.epoch.load(Ordering::Acquire) >= e {
+                let ptok = peer.tokens[e as usize].load(Ordering::Acquire);
                 *state_acc = vm_sbox_arx64(*state_acc, ptok);
                 trace.update(&ptok.to_le_bytes());
                 self.exchanges += 1;
                 return 0;
             }
-            if self.shared.final_ready[other].load(Ordering::Acquire) {
-                if self.shared.epoch[other].load(Ordering::Acquire) >= e {
-                    let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+            if peer.final_ready.load(Ordering::Acquire) {
+                if peer.epoch.load(Ordering::Acquire) >= e {
+                    let ptok = peer.tokens[e as usize].load(Ordering::Acquire);
                     *state_acc = vm_sbox_arx64(*state_acc, ptok);
                     trace.update(&ptok.to_le_bytes());
                     self.exchanges += 1;
                 }
                 return 0;
             }
-            if self.shared.done[other].load(Ordering::Acquire) {
-                if self.shared.epoch[other].load(Ordering::Acquire) >= e {
-                    let ptok = self.shared.tokens[other][e as usize].load(Ordering::Acquire);
+            if peer.done.load(Ordering::Acquire) {
+                if peer.epoch.load(Ordering::Acquire) >= e {
+                    let ptok = peer.tokens[e as usize].load(Ordering::Acquire);
                     *state_acc = vm_sbox_arx64(*state_acc, ptok);
                     trace.update(&ptok.to_le_bytes());
                     self.exchanges += 1;
                     return 0;
                 }
-                return u64::from(!self.shared.final_ready[other].load(Ordering::Acquire));
+                return u64::from(!peer.final_ready.load(Ordering::Acquire));
             }
             spins = spins.wrapping_add(1);
-            if (spins & 63) == 0 {
-                if Instant::now() >= deadline {
+            if spins < 2048 {
+                std::hint::spin_loop();
+            } else {
+                let dl = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
+                if (spins & 127) == 0 && Instant::now() >= dl {
                     return 1;
                 }
                 std::thread::yield_now();
-            } else {
-                std::hint::spin_loop();
             }
         }
     }
@@ -585,22 +597,27 @@ impl InterlockPeer {
         let me = self.lane;
         let other = me ^ 1;
         let my_ftok = vm_sbox_arx64(*state_acc, vm_dom_interlock() ^ ((me as u64) + 1));
-        self.shared.final_token[me].store(my_ftok, Ordering::Release);
-        self.shared.final_ready[me].store(true, Ordering::Release);
+        self.shared.lanes[me]
+            .final_token
+            .store(my_ftok, Ordering::Release);
+        self.shared.lanes[me]
+            .final_ready
+            .store(true, Ordering::Release);
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut deadline: Option<Instant> = None;
         let mut spins = 0u32;
         loop {
-            if self.shared.final_ready[other].load(Ordering::Acquire) {
-                let pftok = self.shared.final_token[other].load(Ordering::Acquire);
+            let peer = &self.shared.lanes[other];
+            if peer.final_ready.load(Ordering::Acquire) {
+                let pftok = peer.final_token.load(Ordering::Acquire);
                 *state_acc = vm_sbox_arx64(*state_acc, pftok);
                 trace.update(&pftok.to_le_bytes());
                 self.exchanges += 1;
                 return 0;
             }
-            if self.shared.done[other].load(Ordering::Acquire) {
-                if self.shared.final_ready[other].load(Ordering::Acquire) {
-                    let pftok = self.shared.final_token[other].load(Ordering::Acquire);
+            if peer.done.load(Ordering::Acquire) {
+                if peer.final_ready.load(Ordering::Acquire) {
+                    let pftok = peer.final_token.load(Ordering::Acquire);
                     *state_acc = vm_sbox_arx64(*state_acc, pftok);
                     trace.update(&pftok.to_le_bytes());
                     self.exchanges += 1;
@@ -609,13 +626,14 @@ impl InterlockPeer {
                 return 1;
             }
             spins = spins.wrapping_add(1);
-            if (spins & 63) == 0 {
-                if Instant::now() >= deadline {
+            if spins < 2048 {
+                std::hint::spin_loop();
+            } else {
+                let dl = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
+                if (spins & 127) == 0 && Instant::now() >= dl {
                     return 1;
                 }
                 std::thread::yield_now();
-            } else {
-                std::hint::spin_loop();
             }
         }
     }
@@ -623,7 +641,9 @@ impl InterlockPeer {
 
 impl Drop for InterlockPeer {
     fn drop(&mut self) {
-        self.shared.done[self.lane].store(true, Ordering::Release);
+        self.shared.lanes[self.lane]
+            .done
+            .store(true, Ordering::Release);
     }
 }
 
@@ -676,7 +696,7 @@ impl<'a> Drop for VmCtx<'a> {
         let raw_ptr = core::hint::black_box(self.vault_ptr_enc ^ self.vault_ptr_mask);
         if raw_ptr != 0 {
             unsafe {
-                drop(Box::from_raw(raw_ptr as *mut KeyVault));
+                (&mut *(raw_ptr as *mut KeyVault)).zeroize();
             }
         }
         self.vault_ptr_enc.zeroize();
@@ -3188,7 +3208,7 @@ impl KiwiVm {
         let tweak_s1 = vm_keystream_iv1() ^ ctx_hi ^ VM_BUILD_ID;
         let start_cycles = read_cycle_counter();
 
-        let vault = Box::new(KeyVault {
+        let mut vault = KeyVault {
             reg_keys_m,
             reg_mul_m,
             reg_inv_m,
@@ -3201,12 +3221,12 @@ impl KiwiVm {
             stack_key,
             call_stack_keys,
             call_stack_key,
-        });
+        };
         let vault_ptr_mask = (self.runtime_ptr_mask
             ^ (prog.stream_nonce as usize).rotate_left(7)
             ^ (vm_mba_mask_c() as usize))
             | 1;
-        let vault_ptr_enc = (Box::into_raw(vault) as usize) ^ vault_ptr_mask;
+        let vault_ptr_enc = (&mut vault as *mut KeyVault as usize) ^ vault_ptr_mask;
 
         let mut ctx = VmCtx {
             regs_enc,
