@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.0.0
+
+### Added
+- **Encoded-domain execution, split `KeyVault`, and whitebox T-box MBA (`build.rs`, `src/mba.rs`, `src/lib.rs`)**: Virtual registers now stay encoded under per-register quadratic permutation polynomials (`a0 + a1*x + a2*x^2 ^ k`), with all per-register, VRAM, stack, and call-stack keys split out of `VmCtx` into a separate heap-allocated `KeyVault` behind a rolling XOR-masked pointer rotated on every op. ALU, shift/rotate, comparison, select, S-box, immediate load, and stack handlers (`MbaAdd`, `MbaSub`, `MbaXor`, `MbaMul`, `BitAnd`, `BitOr`, `Rotl`, `Shr`, `CmpEq`, `CmpGe`, `Select`, `MixSbox`, `LoadImm`, `Push`, `Pop`, `AssertZero`, `AssertNonZero`, `Jz`, `Jnz`) operate directly between encoded domains through build-polymorphic 4-bit whitebox T-boxes and inline MBA helpers without materializing plaintext operands or standalone `0`/`1` comparison bits.
+- **Whitebox key derivation and whitebox-keyed block keystream (`vm_wb_derive_key`, `vm_init_keystream`, `vm_reseed_block_keystream`)**: Replaced all 0-arg static key getters and static block keystream seeds with an 8-round 4-lane whitebox Feistel network backed by four build-generated 256-byte keyed S-boxes, a masked 64-bit T-box, and a quadratic polynomial round function bound to per-call domain tags and context salts.
+- **Multi-table burst dispatch, 3-way handler cloning, and superinstruction fusion (`build.rs`, `src/compiler.rs`, `src/lib.rs`)**: Replaced the sequential `handler_entry` table with four build-shuffled 256-slot masked dispatch tables selected dynamically by `(tweak_s0 ^ exec_ops ^ site) & 3` across four unrolled burst dispatch sites. Added 3 structurally distinct clones for `LoadImm`, `MbaAdd`, `MbaSub`, `MbaXor`, `Rotl`, `CmpEq`, `AssertZero`, and `AssertNonZero`, automatic compiler fusion for 8 consecutive op pairs (`Add+Xor`, `Add+Rotl`, `Xor+Rotl`, `CmpEq+AssertNonZero`, `LoadImm+Add`, `LoadImm+Xor`, `Xor+Add`, `MixSbox+Add`), and random 32-bit micro-op splitting for `LoadImm`.
+- **Encrypted virtual RAM and computed indirect jumps**: Added `IrOp::LoadMem`, `IrOp::StoreMem`, `IrOp::LoadLabel`, and `IrOp::JmpReg` (plus matching `kiwi_vm_policy!` statements), backed by a 64-slot affine-addressed encrypted VRAM with rolling vault and per-write re-keying.
+- **Asymmetric disguised-twin predicates, rolling block tweaks, and varied dead-path templates**: Replaced symmetric `f(x) ^ f(x ^ d)` predicates in `vm_gen_nonlinear_zero`, `mba_opaque_true`, `OpaqueGuard`, and `OpaqueSkip` with asymmetric disguised-twin degree-3 Rivest permutation polynomials (`P(x) != Q(x)`) and shifted 16-entry nibble S-box non-collision tables, coupled rolling block tweaks into `FinalizeProof`, and replaced the single dead-path pattern with 3 randomized templates.
+- **Multi-window handler body integrity and anti-trace timing guard**: Expanded `inspect_code_target` to walk up to 256 bytes per function (page-bounded), hash prologue/middle/tail body windows across 89 monitored targets (including `vm_advance_keystream`, `compute_program_mac`, `vm_wb_derive_key`, `h_nop_noise`, and all cloned/fused handlers), and added a burst stall detector toggleable through `VmConfig::verify_handler_baseline`.
+
+### Fixed
+- **Declarative macro arms (`__kiwi_vm_stmt!`)**: Fixed `select`, `jmp`, `jz`, `jnz`, and `call` arms to match the `IrOp` field definitions (`a`/`b`, `cond`, and struct variants) and added unit and integration tests for macro control flow and VRAM ops.
+
 ## v1.5.0
 
 ### Added
@@ -39,7 +52,7 @@
 ### Added
 - Authenticated `ExecutionProof` sealing (`proof_seal`, `program_digest`, `context_digest`) with `ExecutionContext`, `VmConfig`, `execute_bound`, `execute_dual_bound`, `dual_program_digest`, `poison_diffusion_key_bound`, and `unmask_secret`.
 - Control-flow virtualization (`Label`, `Jmp`, `Jz`, `Jnz`, `Call`, `Ret` with encrypted 16-slot call stack), extended ALU ops (`MbaMul`, `BitAnd`, `BitOr`, `Shr`, `Trap`), and opaque dead-path chaff injection (`compile_with_dead_paths`).
-- Quadratic permutation polynomials mod 2^64 (`mba_poly_encode` / `mba_poly_decode`), 4–6 term basis MBA with optimization barriers, affine+XOR register encoding, and blinded immediates.
+- Quadratic permutation polynomials mod 2^64 (`mba_poly_encode` / `mba_poly_decode`), 4-6 term basis MBA with optimization barriers, affine+XOR register encoding, and blinded immediates.
 - 128-bit rolling keystream with execution-coupled keyed MAC and periodic in-loop bytecode MAC re-verification.
 - `KIWI_VM_REQUIRE_SECRET=1` CI enforcement, 3-share masked keyed-BLAKE3 domain keys (zero plaintext `"kiwi-vm-*"` literals), and full `zeroize` feature coverage on `blake3` and internal VM contexts.
 

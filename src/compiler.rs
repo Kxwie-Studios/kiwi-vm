@@ -56,6 +56,10 @@ pub enum IrOp {
     BitOr { dst: u8, lhs: u8, rhs: u8 },
     Shr { dst: u8, src: u8, bits: u8 },
     Trap,
+    LoadMem { dst: u8, addr: u8 },
+    StoreMem { addr: u8, src: u8 },
+    JmpReg { target_reg: u8, label_reg: u8 },
+    LoadLabel { dst: u8, label: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +72,10 @@ pub struct CompiledProgram {
 
 impl CompiledProgram {
     pub fn digest(&self) -> [u8; 32] {
-        let key = vm_prog_digest_key();
+        let mut salt = [0u8; 16];
+        salt[0..8].copy_from_slice(&self.build_id.to_le_bytes());
+        salt[8..16].copy_from_slice(&self.stream_nonce.to_le_bytes());
+        let key = Zeroizing::new(vm_wb_derive_key(vm_dom_prog_digest(), &salt));
         let mut h = blake3::Hasher::new_keyed(&key);
         h.update(&self.build_id.to_le_bytes());
         h.update(&self.stream_nonce.to_le_bytes());
@@ -172,7 +179,13 @@ fn validate_ops(ops: &[IrOp]) -> Result<BTreeMap<u32, usize>, CompileError> {
             | IrOp::AssertNonZero { reg, .. }
             | IrOp::OpaqueGuard { reg } => check_reg(idx, reg)?,
             IrOp::Push { src } => check_reg(idx, src)?,
-            IrOp::MixSbox { dst, src } => {
+            IrOp::MixSbox { dst, src }
+            | IrOp::LoadMem { dst, addr: src }
+            | IrOp::StoreMem { addr: dst, src }
+            | IrOp::JmpReg {
+                target_reg: dst,
+                label_reg: src,
+            } => {
                 check_reg(idx, dst)?;
                 check_reg(idx, src)?;
             }
@@ -215,6 +228,10 @@ fn validate_ops(ops: &[IrOp]) -> Result<BTreeMap<u32, usize>, CompileError> {
             IrOp::Jmp { label } | IrOp::Call { label } => {
                 referenced.push(label);
             }
+            IrOp::LoadLabel { dst, label } => {
+                check_reg(idx, dst)?;
+                referenced.push(label);
+            }
             IrOp::Jz { cond, label } | IrOp::Jnz { cond, label } => {
                 check_reg(idx, cond)?;
                 referenced.push(label);
@@ -235,6 +252,7 @@ fn compute_subroutine_min_cost(
     start: usize,
     ops: &[IrOp],
     label_to_ir_idx: &BTreeMap<u32, usize>,
+    indirect_targets: &[usize],
     node_cost: &[u64],
 ) -> Option<u64> {
     let n = ops.len();
@@ -267,6 +285,11 @@ fn compute_subroutine_min_cost(
                     relax(t, 0, &mut dist, &mut heap);
                 }
             }
+            IrOp::JmpReg { .. } => {
+                for &t in indirect_targets {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+            }
             IrOp::Jz { label, .. } | IrOp::Jnz { label, .. } => {
                 if let Some(&t) = label_to_ir_idx.get(&label) {
                     relax(t, 0, &mut dist, &mut heap);
@@ -296,12 +319,33 @@ fn compute_cfv_min_steps(
     node_cost: &[u64],
 ) -> Vec<Option<u64>> {
     let n = ops.len();
+    let mut load_label_targets: Vec<usize> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadLabel { label, .. } => label_to_ir_idx.get(label).copied(),
+            _ => None,
+        })
+        .collect();
+    load_label_targets.sort_unstable();
+    load_label_targets.dedup();
+    let indirect_targets: Vec<usize> = if load_label_targets.is_empty() {
+        label_to_ir_idx.values().copied().collect()
+    } else {
+        load_label_targets
+    };
+
     let mut sub_cache: BTreeMap<usize, Option<u64>> = BTreeMap::new();
     for &op in ops {
         if let IrOp::Call { label } = op {
             if let Some(&t) = label_to_ir_idx.get(&label) {
                 sub_cache.entry(t).or_insert_with(|| {
-                    compute_subroutine_min_cost(t, ops, label_to_ir_idx, node_cost)
+                    compute_subroutine_min_cost(
+                        t,
+                        ops,
+                        label_to_ir_idx,
+                        &indirect_targets,
+                        node_cost,
+                    )
                 });
             }
         }
@@ -330,6 +374,11 @@ fn compute_cfv_min_steps(
             IrOp::Halt | IrOp::Trap | IrOp::Ret => {}
             IrOp::Jmp { label } => {
                 if let Some(&t) = label_to_ir_idx.get(&label) {
+                    relax(t, 0, &mut dist, &mut heap);
+                }
+            }
+            IrOp::JmpReg { .. } => {
+                for &t in &indirect_targets {
                     relax(t, 0, &mut dist, &mut heap);
                 }
             }
@@ -386,6 +435,7 @@ pub fn try_compile(ops: &[IrOp], stream_nonce: u64) -> Result<CompiledProgram, C
                 | IrOp::Jnz { .. }
                 | IrOp::Call { .. }
                 | IrOp::Ret
+                | IrOp::JmpReg { .. }
         )
     });
     try_compile_with_dead_paths(ops, stream_nonce, has_control_flow)
@@ -421,6 +471,7 @@ pub fn try_compile_with_dead_paths(
                 | IrOp::Jnz { .. }
                 | IrOp::Call { .. }
                 | IrOp::Ret
+                | IrOp::JmpReg { .. }
         )
     });
 
@@ -438,14 +489,18 @@ pub fn try_compile_with_dead_paths(
 
     let imm_xor_mask = vm_imm_xor_mask();
     let mba_mask_a = vm_mba_mask_a();
+    let mba_mask_b = vm_mba_mask_b();
+    let mba_mask_c = vm_mba_mask_c();
     let reg_step_mul = vm_reg_step_mul();
     let reg_step_weyl = vm_reg_step_weyl();
+    let reg_salt = vm_reg_op_mask_salt();
     let pc_mask = ((imm_xor_mask >> 32) as u32) ^ (stream_nonce.rotate_left(13) as u32);
     let lid_mask = (imm_xor_mask as u32) ^ (stream_nonce as u32);
 
     let mut label_to_block_pc: BTreeMap<u32, usize> = BTreeMap::new();
     let mut block_pc_to_label: BTreeMap<usize, u32> = BTreeMap::new();
     let mut fixups: Vec<(usize, u32)> = Vec::new();
+    let mut label_imm_fixups: Vec<(usize, u64, u32, u64)> = Vec::new();
     let mut finalize_fixups: Vec<(usize, usize, u64)> = Vec::new();
     let mut seen_finalize = false;
 
@@ -456,7 +511,9 @@ pub fn try_compile_with_dead_paths(
         buf.push(encode_reg(r, pc, chaff));
     };
 
-    for (idx, &op) in ops.iter().enumerate() {
+    let mut idx = 0usize;
+    while idx < ops.len() {
+        let op = ops[idx];
         let allow_inject = !seen_finalize
             && !matches!(
                 op,
@@ -485,6 +542,8 @@ pub fn try_compile_with_dead_paths(
         {
             let lid = alloc_synth_label(&mut used_labels, &mut next_synth_label);
             let probe = (rng.next() & 0x0F) as u8;
+            let tmp1 = (probe + 1) & 0x0F;
+            let tmp2 = (probe + 2) & 0x0F;
             plain.push(op_opaque_skip());
             push_reg(&mut plain, probe);
             let fixup_pos = plain.len();
@@ -493,15 +552,90 @@ pub fn try_compile_with_dead_paths(
             emitted_non_nop += 1;
             node_cost[idx] += 1;
 
-            plain.push(op_assert_nonzero());
-            push_reg(&mut plain, probe);
-            let d_tag_pc = plain.len() as u64;
-            let d_enc_tag = (rng.next() | 1)
-                ^ imm_xor_mask
-                ^ stream_nonce.rotate_left(VM_IMM_ROT)
-                ^ d_tag_pc.wrapping_mul(reg_step_mul);
-            plain.extend_from_slice(&d_enc_tag.to_le_bytes());
-            plain.push(op_trap());
+            match rng.next() % 3 {
+                0 => {
+                    plain.push(op_mba_add());
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, probe);
+                    push_reg(&mut plain, tmp2);
+
+                    plain.push(op_mba_xor());
+                    push_reg(&mut plain, tmp2);
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, probe);
+
+                    plain.push(op_rotl());
+                    push_reg(&mut plain, tmp2);
+                    push_reg(&mut plain, tmp2);
+                    plain.push(((rng.next() & 63) as u8).max(1));
+
+                    plain.push(op_assert_nonzero());
+                    push_reg(&mut plain, tmp2);
+                    let d_tag_pc = plain.len() as u64;
+                    let d_enc_tag = (rng.next() | 1)
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ d_tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&d_enc_tag.to_le_bytes());
+                    plain.push(op_trap());
+                }
+                1 => {
+                    let scratch_slot = 48u64 + (rng.next() & 15);
+                    plain.push(op_load_imm());
+                    push_reg(&mut plain, tmp1);
+                    let imm_pc = plain.len() as u64;
+                    let s0 = rng.next();
+                    let s1 = scratch_slot.wrapping_sub(s0);
+                    let enc0 = s0
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_mul);
+                    let enc1 = s1
+                        ^ mba_mask_a
+                        ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_weyl);
+                    plain.extend_from_slice(&enc0.to_le_bytes());
+                    plain.extend_from_slice(&enc1.to_le_bytes());
+
+                    plain.push(op_store_mem());
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, probe);
+
+                    plain.push(op_load_mem());
+                    push_reg(&mut plain, tmp2);
+                    push_reg(&mut plain, tmp1);
+
+                    plain.push(op_assert_zero());
+                    push_reg(&mut plain, tmp2);
+                    let d_tag_pc = plain.len() as u64;
+                    let d_enc_tag = (rng.next() | 1)
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ d_tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&d_enc_tag.to_le_bytes());
+                    plain.push(op_trap());
+                }
+                _ => {
+                    plain.push(op_push());
+                    push_reg(&mut plain, probe);
+
+                    plain.push(op_mix_sbox());
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, probe);
+
+                    plain.push(op_mba_sub());
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, tmp1);
+                    push_reg(&mut plain, probe);
+
+                    plain.push(op_pop());
+                    push_reg(&mut plain, tmp2);
+
+                    plain.push(op_fold_trace());
+                    push_reg(&mut plain, tmp2);
+                    plain.push(op_trap());
+                }
+            }
 
             plain.push(op_block_sync());
             plain.extend_from_slice(&(lid ^ lid_mask).to_le_bytes());
@@ -512,27 +646,301 @@ pub fn try_compile_with_dead_paths(
             plain[fixup_pos..fixup_pos + 4].copy_from_slice(&encoded_pc);
         }
 
+        if !seen_finalize && idx + 1 < ops.len() {
+            let fused = match (op, ops[idx + 1]) {
+                (
+                    IrOp::MbaAdd {
+                        dst: d1,
+                        lhs: l1,
+                        rhs: r1,
+                    },
+                    IrOp::MbaXor {
+                        dst: d2,
+                        lhs: l2,
+                        rhs: r2,
+                    },
+                ) => {
+                    plain.push(op_fused_add_xor());
+                    for r in [d1, l1, r1, d2, l2, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    true
+                }
+                (
+                    IrOp::MbaAdd {
+                        dst: d1,
+                        lhs: l1,
+                        rhs: r1,
+                    },
+                    IrOp::Rotl {
+                        dst: d2,
+                        src: s2,
+                        bits,
+                    },
+                ) => {
+                    plain.push(op_fused_add_rotl());
+                    for r in [d1, l1, r1, d2, s2] {
+                        push_reg(&mut plain, r);
+                    }
+                    plain.push(bits & 63);
+                    true
+                }
+                (
+                    IrOp::MbaXor {
+                        dst: d1,
+                        lhs: l1,
+                        rhs: r1,
+                    },
+                    IrOp::Rotl {
+                        dst: d2,
+                        src: s2,
+                        bits,
+                    },
+                ) => {
+                    plain.push(op_fused_xor_rotl());
+                    for r in [d1, l1, r1, d2, s2] {
+                        push_reg(&mut plain, r);
+                    }
+                    plain.push(bits & 63);
+                    true
+                }
+                (
+                    IrOp::CmpEq {
+                        dst: d1,
+                        lhs: l1,
+                        rhs: r1,
+                    },
+                    IrOp::AssertNonZero {
+                        reg: r2,
+                        poison_tag,
+                    },
+                ) => {
+                    plain.push(op_fused_cmpeq_assert_nz());
+                    for r in [d1, l1, r1, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    let tag_pc = plain.len() as u64;
+                    let enc_tag = poison_tag
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ tag_pc.wrapping_mul(reg_step_mul);
+                    plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    true
+                }
+                (
+                    IrOp::LoadImm { dst: d1, imm },
+                    IrOp::MbaAdd {
+                        dst: d2,
+                        lhs: l2,
+                        rhs: r2,
+                    },
+                ) => {
+                    plain.push(op_fused_load_imm_add());
+                    push_reg(&mut plain, d1);
+                    let imm_pc = plain.len() as u64;
+                    let s0 = rng.next();
+                    let s1 = imm.wrapping_sub(s0);
+                    let enc0 = s0
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_mul);
+                    let enc1 = s1
+                        ^ mba_mask_a
+                        ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_weyl);
+                    plain.extend_from_slice(&enc0.to_le_bytes());
+                    plain.extend_from_slice(&enc1.to_le_bytes());
+                    for r in [d2, l2, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    true
+                }
+                (
+                    IrOp::LoadImm { dst: d1, imm },
+                    IrOp::MbaXor {
+                        dst: d2,
+                        lhs: l2,
+                        rhs: r2,
+                    },
+                ) => {
+                    plain.push(op_fused_load_imm_xor());
+                    push_reg(&mut plain, d1);
+                    let imm_pc = plain.len() as u64;
+                    let s0 = rng.next();
+                    let s1 = imm.wrapping_sub(s0);
+                    let enc0 = s0
+                        ^ imm_xor_mask
+                        ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_mul);
+                    let enc1 = s1
+                        ^ mba_mask_a
+                        ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                        ^ imm_pc.wrapping_mul(reg_step_weyl);
+                    plain.extend_from_slice(&enc0.to_le_bytes());
+                    plain.extend_from_slice(&enc1.to_le_bytes());
+                    for r in [d2, l2, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    true
+                }
+                (
+                    IrOp::MbaXor {
+                        dst: d1,
+                        lhs: l1,
+                        rhs: r1,
+                    },
+                    IrOp::MbaAdd {
+                        dst: d2,
+                        lhs: l2,
+                        rhs: r2,
+                    },
+                ) => {
+                    plain.push(op_fused_xor_add());
+                    for r in [d1, l1, r1, d2, l2, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    true
+                }
+                (
+                    IrOp::MixSbox { dst: d1, src: s1 },
+                    IrOp::MbaAdd {
+                        dst: d2,
+                        lhs: l2,
+                        rhs: r2,
+                    },
+                ) => {
+                    plain.push(op_fused_sbox_add());
+                    for r in [d1, s1, d2, l2, r2] {
+                        push_reg(&mut plain, r);
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if fused {
+                emitted_non_nop += 1;
+                node_cost[idx] += 1;
+                node_cost[idx + 1] = 0;
+                idx += 2;
+                continue;
+            }
+        }
+
+        let clone_sel = (rng.next() % 3) as u8;
+
         match op {
             IrOp::NopNoise(junk) => {
                 plain.push(op_nop_noise());
                 plain.extend_from_slice(&junk.to_le_bytes());
             }
             IrOp::LoadImm { dst, imm } => {
+                if !seen_finalize && (rng.next() & 1) == 1 {
+                    let lo_raw = imm as u32;
+                    let hi_raw = (imm >> 32) as u32;
+                    let salt = rng.next() as u32;
+                    let xor_fix = rng.next() as u32;
+
+                    plain.push(op_load_imm_lo32());
+                    push_reg(&mut plain, dst);
+                    let pc1 = plain.len() as u64;
+                    let enc_lo = (lo_raw ^ xor_fix)
+                        ^ (imm_xor_mask as u32)
+                        ^ (stream_nonce.rotate_left(VM_IMM_ROT) as u32)
+                        ^ (pc1.wrapping_mul(reg_step_mul) as u32);
+                    let enc_salt = salt
+                        ^ ((imm_xor_mask >> 32) as u32)
+                        ^ (stream_nonce.rotate_right(VM_IMM_ROT) as u32)
+                        ^ (pc1.wrapping_mul(reg_step_weyl) as u32);
+                    plain.extend_from_slice(&enc_lo.to_le_bytes());
+                    plain.extend_from_slice(&enc_salt.to_le_bytes());
+
+                    if (rng.next() & 1) == 0 {
+                        plain.push(op_nop_noise());
+                        plain.extend_from_slice(&rng.next().to_le_bytes());
+                    }
+
+                    plain.push(op_load_imm_hi32_mix());
+                    push_reg(&mut plain, dst);
+                    let pc2 = plain.len() as u64;
+                    let enc_hi = (hi_raw ^ salt)
+                        ^ (mba_mask_a as u32)
+                        ^ (stream_nonce.rotate_left(VM_IMM_ROT) as u32)
+                        ^ (pc2.wrapping_mul(reg_step_mul) as u32);
+                    let enc_fix = xor_fix
+                        ^ ((mba_mask_a >> 32) as u32)
+                        ^ (stream_nonce.rotate_right(VM_IMM_ROT) as u32)
+                        ^ (pc2.wrapping_mul(reg_step_weyl) as u32);
+                    plain.extend_from_slice(&enc_hi.to_le_bytes());
+                    plain.extend_from_slice(&enc_fix.to_le_bytes());
+
+                    emitted_non_nop += 2;
+                    node_cost[idx] += 2;
+                } else {
+                    match clone_sel {
+                        0 => {
+                            plain.push(op_load_imm());
+                            push_reg(&mut plain, dst);
+                            let imm_pc = plain.len() as u64;
+                            let s0 = rng.next();
+                            let s1 = imm.wrapping_sub(s0);
+                            let enc0 = s0
+                                ^ imm_xor_mask
+                                ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_mul);
+                            let enc1 = s1
+                                ^ mba_mask_a
+                                ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_weyl);
+                            plain.extend_from_slice(&enc0.to_le_bytes());
+                            plain.extend_from_slice(&enc1.to_le_bytes());
+                        }
+                        1 => {
+                            plain.push(op_load_imm_b());
+                            let imm_pc = plain.len() as u64;
+                            let s0 = rng.next();
+                            let s1 = imm ^ s0;
+                            let enc0 = s0
+                                ^ imm_xor_mask
+                                ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_mul);
+                            let enc1 = s1
+                                ^ mba_mask_b
+                                ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_weyl);
+                            plain.extend_from_slice(&enc0.to_le_bytes());
+                            push_reg(&mut plain, dst);
+                            plain.extend_from_slice(&enc1.to_le_bytes());
+                        }
+                        _ => {
+                            plain.push(op_load_imm_c());
+                            let imm_pc = plain.len() as u64;
+                            let s1 = rng.next();
+                            let s0 = imm.wrapping_add(s1);
+                            let enc1 = s1
+                                ^ mba_mask_c
+                                ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_weyl);
+                            let enc0 = s0
+                                ^ imm_xor_mask
+                                ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                                ^ imm_pc.wrapping_mul(reg_step_mul);
+                            plain.extend_from_slice(&enc1.to_le_bytes());
+                            plain.extend_from_slice(&enc0.to_le_bytes());
+                            push_reg(&mut plain, dst);
+                        }
+                    }
+                    emitted_non_nop += 1;
+                    node_cost[idx] += 1;
+                }
+            }
+            IrOp::LoadLabel { dst, label } => {
                 plain.push(op_load_imm());
                 push_reg(&mut plain, dst);
-                let imm_pc = plain.len() as u64;
+                let enc_pos = plain.len();
+                let imm_pc = enc_pos as u64;
                 let s0 = rng.next();
-                let s1 = imm.wrapping_sub(s0);
-                let enc0 = s0
-                    ^ imm_xor_mask
-                    ^ stream_nonce.rotate_left(VM_IMM_ROT)
-                    ^ imm_pc.wrapping_mul(reg_step_mul);
-                let enc1 = s1
-                    ^ mba_mask_a
-                    ^ stream_nonce.rotate_right(VM_IMM_ROT)
-                    ^ imm_pc.wrapping_mul(reg_step_weyl);
-                plain.extend_from_slice(&enc0.to_le_bytes());
-                plain.extend_from_slice(&enc1.to_le_bytes());
+                plain.extend_from_slice(&[0u8; 16]);
+                label_imm_fixups.push((enc_pos, imm_pc, label, s0));
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
@@ -540,73 +948,97 @@ pub fn try_compile_with_dead_paths(
                 plain.push(op_load_input());
                 push_reg(&mut plain, dst);
                 let slot_pc = plain.len() as u8;
-                let masked_slot =
-                    slot ^ slot_pc.wrapping_mul(vm_reg_op_mask_salt()) ^ (vm_imm_xor_mask() as u8);
+                let masked_slot = slot ^ slot_pc.wrapping_mul(reg_salt) ^ (imm_xor_mask as u8);
                 plain.push(masked_slot);
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::MbaAdd { dst, lhs, rhs } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_mba_add_b()
-                } else {
-                    op_mba_add()
-                });
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                let (opc, order) = match clone_sel {
+                    0 => (op_mba_add(), [dst, lhs, rhs]),
+                    1 => (op_mba_add_b(), [lhs, dst, rhs]),
+                    _ => (op_mba_add_c(), [rhs, lhs, dst]),
+                };
+                plain.push(opc);
+                for r in order {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::MbaSub { dst, lhs, rhs } => {
-                plain.push(op_mba_sub());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                let (opc, order) = match clone_sel {
+                    0 => (op_mba_sub(), [dst, lhs, rhs]),
+                    1 => (op_mba_sub_b(), [lhs, dst, rhs]),
+                    _ => (op_mba_sub_c(), [rhs, lhs, dst]),
+                };
+                plain.push(opc);
+                for r in order {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::MbaXor { dst, lhs, rhs } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_mba_xor_b()
-                } else {
-                    op_mba_xor()
-                });
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                let (opc, order) = match clone_sel {
+                    0 => (op_mba_xor(), [dst, lhs, rhs]),
+                    1 => (op_mba_xor_b(), [lhs, rhs, dst]),
+                    _ => (op_mba_xor_c(), [rhs, dst, lhs]),
+                };
+                plain.push(opc);
+                for r in order {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::MbaMul { dst, lhs, rhs } => {
                 plain.push(op_mba_mul());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                for r in [dst, lhs, rhs] {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::BitAnd { dst, lhs, rhs } => {
                 plain.push(op_bit_and());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                for r in [dst, lhs, rhs] {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::BitOr { dst, lhs, rhs } => {
                 plain.push(op_bit_or());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                for r in [dst, lhs, rhs] {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::Rotl { dst, src, bits } => {
-                plain.push(op_rotl());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, src);
-                plain.push(bits & 63);
+                match clone_sel {
+                    0 => {
+                        plain.push(op_rotl());
+                        push_reg(&mut plain, dst);
+                        push_reg(&mut plain, src);
+                        plain.push(bits & 63);
+                    }
+                    1 => {
+                        plain.push(op_rotl_b());
+                        push_reg(&mut plain, src);
+                        let bp = plain.len() as u8;
+                        plain.push((bits & 63) ^ (bp.wrapping_mul(reg_salt) & 63));
+                        push_reg(&mut plain, dst);
+                    }
+                    _ => {
+                        plain.push(op_rotl_c());
+                        let bp = plain.len() as u8;
+                        plain.push((bits & 63) ^ (bp.wrapping_mul(reg_salt) & 63));
+                        push_reg(&mut plain, dst);
+                        push_reg(&mut plain, src);
+                    }
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
@@ -619,26 +1051,28 @@ pub fn try_compile_with_dead_paths(
                 node_cost[idx] += 1;
             }
             IrOp::CmpEq { dst, lhs, rhs } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_cmpeq_b()
-                } else {
-                    op_cmpeq()
-                });
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                let (opc, order) = match clone_sel {
+                    0 => (op_cmpeq(), [dst, lhs, rhs]),
+                    1 => (op_cmpeq_b(), [lhs, rhs, dst]),
+                    _ => (op_cmpeq_c(), [rhs, dst, lhs]),
+                };
+                plain.push(opc);
+                for r in order {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::CmpGe { dst, lhs, rhs } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_cmpge_b()
+                let (opc, order) = if (rng.next() & 1) == 1 {
+                    (op_cmpge_b(), [lhs, dst, rhs])
                 } else {
-                    op_cmpge()
-                });
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, lhs);
-                push_reg(&mut plain, rhs);
+                    (op_cmpge(), [dst, lhs, rhs])
+                };
+                plain.push(opc);
+                for r in order {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
@@ -649,43 +1083,82 @@ pub fn try_compile_with_dead_paths(
                 node_cost[idx] += 1;
             }
             IrOp::AssertZero { reg, poison_tag } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_assert_zero_b()
-                } else {
-                    op_assert_zero()
-                });
-                push_reg(&mut plain, reg);
-                let tag_pc = plain.len() as u64;
-                let enc_tag = poison_tag
-                    ^ imm_xor_mask
-                    ^ stream_nonce.rotate_left(VM_IMM_ROT)
-                    ^ tag_pc.wrapping_mul(reg_step_mul);
-                plain.extend_from_slice(&enc_tag.to_le_bytes());
+                match clone_sel {
+                    0 => {
+                        plain.push(op_assert_zero());
+                        push_reg(&mut plain, reg);
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ imm_xor_mask
+                            ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    }
+                    1 => {
+                        plain.push(op_assert_zero_b());
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ imm_xor_mask
+                            ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                        push_reg(&mut plain, reg);
+                    }
+                    _ => {
+                        plain.push(op_assert_zero_c());
+                        push_reg(&mut plain, reg);
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ mba_mask_a
+                            ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_weyl);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    }
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::AssertNonZero { reg, poison_tag } => {
-                plain.push(if (rng.next() & 1) == 1 {
-                    op_assert_nonzero_b()
-                } else {
-                    op_assert_nonzero()
-                });
-                push_reg(&mut plain, reg);
-                let tag_pc = plain.len() as u64;
-                let enc_tag = poison_tag
-                    ^ imm_xor_mask
-                    ^ stream_nonce.rotate_left(VM_IMM_ROT)
-                    ^ tag_pc.wrapping_mul(reg_step_mul);
-                plain.extend_from_slice(&enc_tag.to_le_bytes());
+                match clone_sel {
+                    0 => {
+                        plain.push(op_assert_nonzero());
+                        push_reg(&mut plain, reg);
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ imm_xor_mask
+                            ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    }
+                    1 => {
+                        plain.push(op_assert_nonzero_b());
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ imm_xor_mask
+                            ^ stream_nonce.rotate_left(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_mul);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                        push_reg(&mut plain, reg);
+                    }
+                    _ => {
+                        plain.push(op_assert_nonzero_c());
+                        push_reg(&mut plain, reg);
+                        let tag_pc = plain.len() as u64;
+                        let enc_tag = poison_tag
+                            ^ mba_mask_b
+                            ^ stream_nonce.rotate_right(VM_IMM_ROT)
+                            ^ tag_pc.wrapping_mul(reg_step_weyl);
+                        plain.extend_from_slice(&enc_tag.to_le_bytes());
+                    }
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
             IrOp::Select { dst, cond, a, b } => {
                 plain.push(op_select());
-                push_reg(&mut plain, dst);
-                push_reg(&mut plain, cond);
-                push_reg(&mut plain, a);
-                push_reg(&mut plain, b);
+                for r in [dst, cond, a, b] {
+                    push_reg(&mut plain, r);
+                }
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
@@ -705,6 +1178,30 @@ pub fn try_compile_with_dead_paths(
             IrOp::Pop { dst } => {
                 plain.push(op_pop());
                 push_reg(&mut plain, dst);
+                emitted_non_nop += 1;
+                node_cost[idx] += 1;
+            }
+            IrOp::LoadMem { dst, addr } => {
+                plain.push(op_load_mem());
+                push_reg(&mut plain, dst);
+                push_reg(&mut plain, addr);
+                emitted_non_nop += 1;
+                node_cost[idx] += 1;
+            }
+            IrOp::StoreMem { addr, src } => {
+                plain.push(op_store_mem());
+                push_reg(&mut plain, addr);
+                push_reg(&mut plain, src);
+                emitted_non_nop += 1;
+                node_cost[idx] += 1;
+            }
+            IrOp::JmpReg {
+                target_reg,
+                label_reg,
+            } => {
+                plain.push(op_jmp_reg());
+                push_reg(&mut plain, target_reg);
+                push_reg(&mut plain, label_reg);
                 emitted_non_nop += 1;
                 node_cost[idx] += 1;
             }
@@ -781,7 +1278,7 @@ pub fn try_compile_with_dead_paths(
                 plain.push(op_finalize_proof());
                 let mode_pc = plain.len() as u8;
                 let mode_byte = if has_user_cf { 1u8 } else { 0u8 };
-                plain.push(mode_byte ^ mode_pc.wrapping_mul(vm_reg_op_mask_salt()));
+                plain.push(mode_byte ^ mode_pc.wrapping_mul(reg_salt));
                 let exp_pos = plain.len();
                 plain.extend_from_slice(&[0u8; 8]);
                 finalize_fixups.push((exp_pos, idx, emitted_non_nop));
@@ -790,6 +1287,7 @@ pub fn try_compile_with_dead_paths(
                 plain.push(op_halt());
             }
         }
+        idx += 1;
     }
 
     for (fixup_pos, label_id) in fixups {
@@ -798,6 +1296,24 @@ pub fn try_compile_with_dead_paths(
             .ok_or(CompileError::UndefinedLabel { label: label_id })?;
         let encoded_pc = ((target_pc as u32) ^ pc_mask).to_le_bytes();
         plain[fixup_pos..fixup_pos + 4].copy_from_slice(&encoded_pc);
+    }
+
+    for (enc_pos, imm_pc, label_id, s0) in label_imm_fixups {
+        let target_pc = *label_to_block_pc
+            .get(&label_id)
+            .ok_or(CompileError::UndefinedLabel { label: label_id })?;
+        let encoded_target = (target_pc as u64) ^ (pc_mask as u64);
+        let s1 = encoded_target.wrapping_sub(s0);
+        let enc0 = s0
+            ^ imm_xor_mask
+            ^ stream_nonce.rotate_left(VM_IMM_ROT)
+            ^ imm_pc.wrapping_mul(reg_step_mul);
+        let enc1 = s1
+            ^ mba_mask_a
+            ^ stream_nonce.rotate_right(VM_IMM_ROT)
+            ^ imm_pc.wrapping_mul(reg_step_weyl);
+        plain[enc_pos..enc_pos + 8].copy_from_slice(&enc0.to_le_bytes());
+        plain[enc_pos + 8..enc_pos + 16].copy_from_slice(&enc1.to_le_bytes());
     }
 
     let cfv_min = if has_user_cf {
@@ -818,9 +1334,7 @@ pub fn try_compile_with_dead_paths(
         plain[exp_pos..exp_pos + 8].copy_from_slice(&enc_exp.to_le_bytes());
     }
 
-    let mut ks_s0 = vm_keystream_iv0() ^ stream_nonce.rotate_left(VM_IV_ROT);
-    let mut ks_s1 = vm_keystream_iv1() ^ stream_nonce.rotate_right(VM_IV_ROT1);
-    let mut prev_cipher = (VM_BUILD_ID & 0xFF) as u8;
+    let (mut ks_s0, mut ks_s1, mut prev_cipher) = vm_init_keystream(stream_nonce);
     let mut ciphertext = Vec::with_capacity(plain.len());
 
     for (pc, &p) in plain.iter().enumerate() {
@@ -850,8 +1364,12 @@ pub fn try_compile_with_dead_paths(
     })
 }
 
+#[inline(never)]
 pub(crate) fn compute_program_mac(build_id: u64, stream_nonce: u64, ciphertext: &[u8]) -> [u8; 32] {
-    let key = vm_mac_key();
+    let mut salt = [0u8; 16];
+    salt[0..8].copy_from_slice(&build_id.to_le_bytes());
+    salt[8..16].copy_from_slice(&stream_nonce.to_le_bytes());
+    let key = Zeroizing::new(vm_wb_derive_key(vm_dom_mac(), &salt));
     let mut hasher = blake3::Hasher::new_keyed(&key);
     hasher.update(&build_id.to_le_bytes());
     hasher.update(&stream_nonce.to_le_bytes());

@@ -1174,3 +1174,451 @@ fn multi_branch_finalize_proof_converges_cleanly_on_shared_exit_label() {
     assert!(p_b.is_clean(), "branch B should be clean");
     assert_ne!(p_a.key(), p_b.key());
 }
+
+#[test]
+fn v2_encrypted_vram_load_store_rekeying_and_wraparound() {
+    use IrOp::*;
+
+    let mut ops = vec![
+        LoadInput { dst: 0, slot: 0 },
+        LoadInput { dst: 1, slot: 1 },
+        LoadImm { dst: 2, imm: 0 },
+        LoadMem { dst: 3, addr: 2 },
+        AssertZero {
+            reg: 3,
+            poison_tag: 0x2001_0001,
+        },
+    ];
+
+    for slot in 0u64..8 {
+        ops.push(LoadImm { dst: 4, imm: slot });
+        ops.push(LoadImm {
+            dst: 5,
+            imm: 0x1111_0000_0000_0000u64.wrapping_add(slot.wrapping_mul(0x1337)),
+        });
+        ops.push(MbaXor {
+            dst: 6,
+            lhs: 5,
+            rhs: 0,
+        });
+        ops.push(StoreMem { addr: 4, src: 6 });
+    }
+
+    ops.push(LoadImm { dst: 4, imm: 3 });
+    ops.push(StoreMem { addr: 4, src: 1 });
+
+    ops.push(LoadImm { dst: 7, imm: 67 });
+    ops.push(LoadMem { dst: 8, addr: 7 });
+    ops.push(CmpEq {
+        dst: 9,
+        lhs: 8,
+        rhs: 1,
+    });
+    ops.push(AssertNonZero {
+        reg: 9,
+        poison_tag: 0x2001_0002,
+    });
+
+    ops.push(LoadImm { dst: 10, imm: 5 });
+    ops.push(LoadMem { dst: 11, addr: 10 });
+    ops.push(LoadImm {
+        dst: 12,
+        imm: 0x1111_0000_0000_0000u64.wrapping_add(5 * 0x1337),
+    });
+    ops.push(MbaXor {
+        dst: 12,
+        lhs: 12,
+        rhs: 0,
+    });
+    ops.push(CmpEq {
+        dst: 13,
+        lhs: 11,
+        rhs: 12,
+    });
+    ops.push(AssertNonZero {
+        reg: 13,
+        poison_tag: 0x2001_0003,
+    });
+
+    ops.push(FoldTrace { reg: 8 });
+    ops.push(FoldTrace { reg: 11 });
+    ops.push(VerifySelf);
+    ops.push(FinalizeProof);
+    ops.push(Halt);
+
+    let prog = compile(&ops, 0x2000_A001);
+    let mut vm = KiwiVm::new();
+    let p1 = vm
+        .execute(&prog, &[0xDEAD_BEEF_CAFE_0001, 0x9988_7766_5544_3322])
+        .unwrap();
+    let p2 = vm
+        .execute(&prog, &[0xDEAD_BEEF_CAFE_0002, 0x9988_7766_5544_3322])
+        .unwrap();
+    assert!(p1.is_clean());
+    assert!(p2.is_clean());
+    assert_ne!(p1.key(), p2.key());
+}
+
+#[test]
+fn v2_indirect_jmp_reg_dispatches_via_vram_and_rejects_oob_targets() {
+    use IrOp::*;
+
+    const L_A: u32 = 100;
+    const L_B: u32 = 200;
+    const L_EXIT: u32 = 300;
+
+    let prog = compile(
+        &[
+            LoadInput { dst: 0, slot: 0 },
+            LoadInput { dst: 1, slot: 1 },
+            LoadLabel { dst: 2, label: L_A },
+            LoadLabel { dst: 3, label: L_B },
+            LoadImm { dst: 4, imm: 10 },
+            LoadImm { dst: 5, imm: 11 },
+            StoreMem { addr: 4, src: 2 },
+            StoreMem { addr: 5, src: 3 },
+            LoadImm {
+                dst: 6,
+                imm: L_A as u64,
+            },
+            LoadImm {
+                dst: 7,
+                imm: L_B as u64,
+            },
+            Select {
+                dst: 8,
+                cond: 0,
+                a: 4,
+                b: 5,
+            },
+            Select {
+                dst: 9,
+                cond: 0,
+                a: 6,
+                b: 7,
+            },
+            LoadMem { dst: 10, addr: 8 },
+            JmpReg {
+                target_reg: 10,
+                label_reg: 9,
+            },
+            Label(L_A),
+            LoadImm {
+                dst: 11,
+                imm: 0xAA01,
+            },
+            Jmp { label: L_EXIT },
+            Label(L_B),
+            LoadImm {
+                dst: 11,
+                imm: 0xBB02,
+            },
+            Label(L_EXIT),
+            CmpEq {
+                dst: 12,
+                lhs: 11,
+                rhs: 1,
+            },
+            AssertNonZero {
+                reg: 12,
+                poison_tag: 0x2002_0001,
+            },
+            FoldTrace { reg: 11 },
+            FinalizeProof,
+            Halt,
+        ],
+        0x2000_B002,
+    );
+
+    let mut vm = KiwiVm::new();
+    let pa = vm.execute(&prog, &[1, 0xAA01]).unwrap();
+    let pb = vm.execute(&prog, &[0, 0xBB02]).unwrap();
+    let bad = vm.execute(&prog, &[1, 0xBB02]).unwrap();
+    assert!(pa.is_clean());
+    assert!(pb.is_clean());
+    assert!(!bad.is_clean());
+    assert_ne!(pa.key(), pb.key());
+    assert_ne!(pa.key(), bad.key());
+
+    let oob_prog = compile(
+        &[
+            LoadImm {
+                dst: 0,
+                imm: 0xFFFF_FFFF_FFFF_0000,
+            },
+            LoadImm { dst: 1, imm: 1 },
+            JmpReg {
+                target_reg: 0,
+                label_reg: 1,
+            },
+            Label(1),
+            FinalizeProof,
+            Halt,
+        ],
+        0x2000_B003,
+    );
+    assert!(matches!(
+        vm.execute(&oob_prog, &[]),
+        Err(VmError::TruncatedBytecode)
+    ));
+}
+
+#[test]
+fn v2_superinstruction_fusion_and_live_intermediates_match_semantics() {
+    use IrOp::*;
+
+    let ops = [
+        LoadInput { dst: 0, slot: 0 },
+        LoadInput { dst: 1, slot: 1 },
+        LoadInput { dst: 2, slot: 2 },
+        MbaAdd {
+            dst: 3,
+            lhs: 0,
+            rhs: 1,
+        },
+        MbaXor {
+            dst: 4,
+            lhs: 3,
+            rhs: 2,
+        },
+        MbaAdd {
+            dst: 5,
+            lhs: 3,
+            rhs: 4,
+        },
+        Rotl {
+            dst: 6,
+            src: 5,
+            bits: 11,
+        },
+        MbaXor {
+            dst: 7,
+            lhs: 6,
+            rhs: 0,
+        },
+        Rotl {
+            dst: 8,
+            src: 7,
+            bits: 7,
+        },
+        LoadImm {
+            dst: 9,
+            imm: 0x1234,
+        },
+        MbaAdd {
+            dst: 10,
+            lhs: 8,
+            rhs: 9,
+        },
+        LoadImm {
+            dst: 11,
+            imm: 0x5678,
+        },
+        MbaXor {
+            dst: 12,
+            lhs: 10,
+            rhs: 11,
+        },
+        LoadInput { dst: 13, slot: 3 },
+        CmpEq {
+            dst: 14,
+            lhs: 12,
+            rhs: 13,
+        },
+        AssertNonZero {
+            reg: 14,
+            poison_tag: 0x2003_0001,
+        },
+        FoldTrace { reg: 3 },
+        FoldTrace { reg: 5 },
+        FoldTrace { reg: 7 },
+        FoldTrace { reg: 9 },
+        FoldTrace { reg: 11 },
+        FoldTrace { reg: 12 },
+        FinalizeProof,
+        Halt,
+    ];
+
+    let x = 0x1020_3040_5060_7080u64;
+    let y = 0x0F1E_2D3C_4B5A_6978u64;
+    let z = 0xCAFE_BABE_DEAD_BEEFu64;
+    let r3 = x.wrapping_add(y);
+    let r4 = r3 ^ z;
+    let r5 = r3.wrapping_add(r4);
+    let r6 = r5.rotate_left(11);
+    let r7 = r6 ^ x;
+    let r8 = r7.rotate_left(7);
+    let r10 = r8.wrapping_add(0x1234);
+    let expected = r10 ^ 0x5678;
+
+    let mut vm = KiwiVm::new();
+    for nonce in 0x2000_C000u64..0x2000_C010u64 {
+        let prog = compile(&ops, nonce);
+        let ok = vm.execute(&prog, &[x, y, z, expected]).unwrap();
+        let bad = vm.execute(&prog, &[x, y, z, expected ^ 1]).unwrap();
+        assert!(ok.is_clean());
+        assert!(!bad.is_clean());
+        assert_ne!(ok.key(), bad.key());
+    }
+}
+
+#[test]
+fn v2_handler_clones_split_load_imm_and_multi_table_burst_stress() {
+    use IrOp::*;
+
+    const L_LOOP: u32 = 1;
+    const L_DONE: u32 = 2;
+
+    let ops = [
+        LoadInput { dst: 0, slot: 0 },
+        LoadImm {
+            dst: 1,
+            imm: 0xDEAD_BEEF_CAFE_BABE,
+        },
+        LoadImm {
+            dst: 2,
+            imm: 0x0123_4567_89AB_CDEF,
+        },
+        LoadImm {
+            dst: 3,
+            imm: 0xFEDC_BA98_7654_3210,
+        },
+        LoadImm { dst: 4, imm: 1 },
+        Label(L_LOOP),
+        Jz {
+            cond: 0,
+            label: L_DONE,
+        },
+        MbaAdd {
+            dst: 1,
+            lhs: 1,
+            rhs: 2,
+        },
+        MbaSub {
+            dst: 2,
+            lhs: 2,
+            rhs: 3,
+        },
+        MbaXor {
+            dst: 3,
+            lhs: 3,
+            rhs: 1,
+        },
+        Rotl {
+            dst: 1,
+            src: 1,
+            bits: 13,
+        },
+        Rotl {
+            dst: 2,
+            src: 2,
+            bits: 0,
+        },
+        Rotl {
+            dst: 3,
+            src: 3,
+            bits: 63,
+        },
+        MbaSub {
+            dst: 0,
+            lhs: 0,
+            rhs: 4,
+        },
+        Jnz {
+            cond: 0,
+            label: L_LOOP,
+        },
+        Label(L_DONE),
+        LoadInput { dst: 5, slot: 1 },
+        CmpEq {
+            dst: 6,
+            lhs: 1,
+            rhs: 5,
+        },
+        AssertNonZero {
+            reg: 6,
+            poison_tag: 0x2004_0001,
+        },
+        AssertZero {
+            reg: 0,
+            poison_tag: 0x2004_0002,
+        },
+        FoldTrace { reg: 1 },
+        FoldTrace { reg: 2 },
+        FoldTrace { reg: 3 },
+        VerifySelf,
+        FinalizeProof,
+        Halt,
+    ];
+
+    let iters = 40u64;
+    let mut r1 = 0xDEAD_BEEF_CAFE_BABEu64;
+    let mut r2 = 0x0123_4567_89AB_CDEFu64;
+    let mut r3 = 0xFEDC_BA98_7654_3210u64;
+    for _ in 0..iters {
+        r1 = r1.wrapping_add(r2);
+        r2 = r2.wrapping_sub(r3);
+        r3 ^= r1;
+        r1 = r1.rotate_left(13);
+        r3 = r3.rotate_left(63);
+    }
+
+    let mut vm = KiwiVm::new();
+    let mut distinct_lens = std::collections::BTreeSet::new();
+    for nonce in 0x2000_D000u64..0x2000_D018u64 {
+        let prog = compile(&ops, nonce);
+        distinct_lens.insert(prog.ciphertext.len());
+        let ok = vm.execute(&prog, &[iters, r1]).unwrap();
+        let bad = vm.execute(&prog, &[iters, r1 ^ 1]).unwrap();
+        assert!(ok.is_clean(), "clean execution failed for nonce {nonce:#x}");
+        assert!(!bad.is_clean());
+        assert_ne!(ok.key(), bad.key());
+    }
+    assert!(distinct_lens.len() > 1);
+}
+
+#[test]
+fn v2_macro_control_flow_and_key_release_divergence() {
+    const L_OK: u32 = 1;
+    const L_FN: u32 = 2;
+
+    let prog = kiwi_vm::kiwi_vm_policy!(
+        nonce: 0x2000_E001;
+        load_input(0, 0);
+        load_input(1, 1);
+        call(L_FN);
+        cmp_eq(3, 2, 1);
+        assert_nonzero(3, 0x2005_0001);
+        select(4, 3, 2, 0);
+        jmp(L_OK);
+        label(L_FN);
+        load_imm(5, 0x55AA);
+        xor(2, 0, 5);
+        ret;
+        label(L_OK);
+        fold(4);
+        finalize;
+        halt;
+    );
+
+    let ctx = ExecutionContext {
+        challenge_nonce: 0x2026_1337,
+        hwid_binding: b"v2-macro-hwid",
+        policy_digest: b"v2-macro-policy",
+        runtime_flags: 1,
+    };
+    let prog_digest = prog.digest();
+    let mut vm = KiwiVm::new();
+    let clean = vm
+        .execute_bound(&prog, &[0x1234, 0x1234 ^ 0x55AA], &ctx)
+        .unwrap();
+    let bad = vm
+        .execute_bound(&prog, &[0x1234, 0x1235 ^ 0x55AA], &ctx)
+        .unwrap();
+
+    assert!(clean.is_clean());
+    assert!(!bad.is_clean());
+    let k_clean = clean.derive_release_key(b"v2-release", &prog_digest, &ctx);
+    let k_bad = bad.derive_release_key(b"v2-release", &prog_digest, &ctx);
+    assert_ne!(*k_clean, *k_bad);
+}

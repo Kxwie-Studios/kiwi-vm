@@ -1,12 +1,12 @@
 use crate::compiler::{compile_with_dead_paths, CompiledProgram, IrOp};
 use crate::generated::{
     precompiled_policy_b_nonce, precompiled_policy_nonce, precompiled_policy_v2_b_nonce,
-    precompiled_policy_v2_nonce, vm_policy_tag_key, vm_trace_salt, PRECOMPILED_POLICY_B_CIPHERTEXT,
-    PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT, PRECOMPILED_POLICY_MAC,
-    PRECOMPILED_POLICY_V2_B_CIPHERTEXT, PRECOMPILED_POLICY_V2_B_MAC,
+    precompiled_policy_v2_nonce, vm_dom_policy_tag, vm_trace_salt, vm_wb_derive_key,
+    PRECOMPILED_POLICY_B_CIPHERTEXT, PRECOMPILED_POLICY_B_MAC, PRECOMPILED_POLICY_CIPHERTEXT,
+    PRECOMPILED_POLICY_MAC, PRECOMPILED_POLICY_V2_B_CIPHERTEXT, PRECOMPILED_POLICY_V2_B_MAC,
     PRECOMPILED_POLICY_V2_CIPHERTEXT, PRECOMPILED_POLICY_V2_MAC, VM_BUILD_ID,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub fn precompiled_entitlement_policy() -> CompiledProgram {
     CompiledProgram {
@@ -144,7 +144,10 @@ pub fn pack_entitlement_v2_inputs(
 }
 
 fn derive_policy_tag(stream_nonce: u64, idx: u64) -> u64 {
-    let tag_key = vm_policy_tag_key();
+    let tag_key = Zeroizing::new(vm_wb_derive_key(
+        vm_dom_policy_tag(),
+        &stream_nonce.to_le_bytes(),
+    ));
     let tag_base = vm_trace_salt() ^ stream_nonce;
     let mut h = blake3::Hasher::new_keyed(&tag_key);
     h.update(&tag_base.to_le_bytes());
