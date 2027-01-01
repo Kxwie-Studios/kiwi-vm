@@ -1,4 +1,5 @@
 pub mod compiler;
+pub mod frontend;
 pub mod mba;
 pub mod policy;
 
@@ -3892,6 +3893,104 @@ mod tests {
         assert!(!bad.is_clean());
         assert_ne!(bad.poison_diffusion_key(), [0u8; 32]);
         assert_ne!(ok.key(), bad.key());
+    }
+
+    #[test]
+    fn policy_builder_handles_loops_branches_vram_spills_and_sealed_payload() {
+        use crate::frontend::{
+            seal_payload_with_policy, unseal_payload_with_policy, PolicyBuilder, SealError,
+        };
+
+        let mut b = PolicyBuilder::new();
+        let tier = b.def_input("tier", 0).unwrap();
+        let req = b.def_input("req", 1).unwrap();
+        let dbg = b.def_input("dbg", 2).unwrap();
+        let rounds = b.def_input("rounds", 3).unwrap();
+
+        let ok_tier = b.ge(tier, req).unwrap();
+        b.assert_nonzero(ok_tier, 0x101);
+        b.assert_zero(dbg, 0x202);
+        b.verify_self();
+
+        let acc = b.def_const("acc", 0x1357_9BDF_2468_ACE0).unwrap();
+        let one = b.def_const("one", 1).unwrap();
+        let salt = b.def_const("salt", 0x517C_C1B7_2722_0A95).unwrap();
+        let ctr = b.def_var("ctr", rounds).unwrap();
+
+        for i in 0..10u64 {
+            let sp = b.def_const(&format!("spill_{i}"), i ^ 0xA5A5).unwrap();
+            b.xor_into(acc, acc, sp);
+        }
+
+        b.while_nonzero(ctr, |bb| {
+            let mixed = bb.sbox(acc)?;
+            bb.add_into(acc, mixed, salt);
+            bb.sub_into(ctr, ctr, one);
+            Ok(())
+        })
+        .unwrap();
+
+        let zero_check = b.eq(ctr, dbg).unwrap();
+        b.if_else(
+            zero_check,
+            |bb| {
+                bb.fold(acc);
+                bb.opaque_guard(acc);
+                Ok(())
+            },
+            |bb| {
+                bb.assert_zero(one, 0x303);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let prog = b.compile(0xBEEF_CAFE_2026_0001).unwrap();
+        let digest = prog.digest();
+        let ctx = ExecutionContext {
+            challenge_nonce: 0x7777_8888,
+            hwid_binding: b"frontend-hwid",
+            policy_digest: &digest,
+            runtime_flags: 0,
+        };
+
+        let mut vm = KiwiVm::new();
+        let clean_proof = vm.execute_bound(&prog, &[2, 1, 0, 5], &ctx).unwrap();
+        assert!(clean_proof.is_clean());
+
+        let sealed = seal_payload_with_policy(
+            &clean_proof,
+            b"secret-feature-v1",
+            &digest,
+            &ctx,
+            [0x42u8; 16],
+            b"feature-aad",
+            b"CONFIDENTIAL_DECRYPTED_LICENSE_BLOB",
+        );
+        let opened = unseal_payload_with_policy(
+            &clean_proof,
+            b"secret-feature-v1",
+            &digest,
+            &ctx,
+            b"feature-aad",
+            &sealed,
+        )
+        .unwrap();
+        assert_eq!(&*opened, b"CONFIDENTIAL_DECRYPTED_LICENSE_BLOB");
+
+        let tampered_proof = vm.execute_bound(&prog, &[2, 1, 1, 5], &ctx).unwrap();
+        assert!(!tampered_proof.is_clean());
+        assert_eq!(
+            unseal_payload_with_policy(
+                &tampered_proof,
+                b"secret-feature-v1",
+                &digest,
+                &ctx,
+                b"feature-aad",
+                &sealed,
+            ),
+            Err(SealError::InvalidTag)
+        );
     }
 
     #[test]

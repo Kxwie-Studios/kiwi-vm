@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.4.0
+
+### Added
+- **Structured Policy Frontend (`src/frontend.rs`)**: Added `PolicyBuilder` compiling named variables, conditionals (`if_nonzero`, `if_zero`, `if_eq`, `if_lt`), bounded `while_loop` constructs, and arithmetic/bitwise expressions with automatic 12-register allocation plus spill/reload into the 64-slot encrypted virtual RAM.
+- **Policy-Sealed Payloads (`src/frontend.rs`)**: Added `SealedPayload`, `seal_payload_with_policy`, and `unseal_payload_with_policy` binding arbitrary ciphertext blobs to both VM `ExecutionProof` and `ExecutionContext` with keyed BLAKE3 XOF+MAC so tampered runs silently fail decryption.
+
 ## v2.3.0
 
 ### Changed

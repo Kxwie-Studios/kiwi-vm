@@ -29,6 +29,7 @@
 - **Control-flow virtualization, encrypted VRAM & dead-path chaff**: Supports encrypted branches (`Label`, `Jmp`, `Jz`, `Jnz`), computed indirect jumps (`LoadLabel`, `JmpReg`), an encrypted 16-slot call stack (`Call`, `Ret`), a 64-slot affine-addressed encrypted virtual RAM (`LoadMem`, `StoreMem`) with rolling re-keying, and three randomized dead-path templates guarded by input-dependent bijection predicates.
 - **Multi-window body integrity & anti-trace guard (`VerifySelf`, `FinalizeProof`)**: Scans up to 256 bytes per monitored target (page-clamped or bounded by `VmConfig::code_bounds`), hashes prologue, middle, and tail body windows across 87 handlers and core routines, runs periodic ciphertext MAC checks (`VmConfig::mac_recheck_interval`), checks burst stall timing when `verify_handler_baseline` is enabled, and binds rolling block tweaks into `FinalizeProof`.
 - **Authenticated context-bound key release (`ExecutionProof`)**: Seals proofs with a keyed-BLAKE3 `proof_seal`, `program_digest`, and `ExecutionContext` (`execute_bound`, `execute_dual_bound`, `derive_release_key`, `seal_secret_to_proof`, `unseal_secret_with_proof`, `challenge_commitment_bound`, `poison_diffusion_key_bound`).
+- **Structured high-level policy frontend & sealed payloads (`src/frontend.rs`)**: `PolicyBuilder` compiles named variables, conditionals (`if_nonzero` / `if_zero` / `if_eq` / `if_lt`), bounded `while_loop` constructs, and nested expressions with automatic 12-register allocation plus spill/reload into the 64-slot encrypted virtual RAM. `seal_payload_with_policy` / `unseal_payload_with_policy` bind arbitrary ciphertext blobs to both policy execution proofs and `ExecutionContext` using keyed BLAKE3 XOF+MAC so tampered runs silently fail decryption.
 - **Full 256-bit v2 entitlement policies (`src/policy.rs`)**: Shuffled 30-slot precompiled policy pair checking full 256-bit `.text`, `.rdata`, and structural PE digests with non-zero invariants on all digests.
 
 ## Usage
@@ -37,7 +38,7 @@ Add `kiwi-vm` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.3.0" }
+kiwi-vm = { git = "https://github.com/Kxwie-Studios/kiwi-vm.git", tag = "v2.4.0" }
 ```
 
 ### Compiling and executing a custom policy
