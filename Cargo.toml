@@ -5,10 +5,13 @@ edition = "2021"
 rust-version = "1.80"
 authors = ["Lukas Seidl <lukas.seidl1304@icloud.com>"]
 license = "MIT"
-description = "Indirect-threaded polymorphic bytecode virtual machine with private build-secret codegen, polymorphic MBA, and cryptographic poison diffusion"
+readme = "README.md"
+description = "Indirect-threaded polymorphic bytecode virtual machine with private build-secret codegen, PolicyBuilder frontend, polymorphic MBA, and cryptographic poison diffusion"
+homepage = "https://kxwie-studios.github.io/"
 repository = "https://github.com/Kxwie-Studios/kiwi-vm"
 keywords = ["vm", "obfuscation", "mba", "security", "bytecode"]
 categories = ["cryptography", "development-tools"]
+exclude = ["logo.svg", ".github/*"]
 
 [features]
 default = []
